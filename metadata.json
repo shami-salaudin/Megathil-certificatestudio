@@ -1,0 +1,6 @@
+{
+  "name": "Megathil CertSign Studio",
+  "description": "Cryptographically signed certificate studio with Ed25519 QR verification, Netlify static export, and Google Sheets team review register.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
