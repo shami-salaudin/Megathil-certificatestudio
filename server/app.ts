@@ -184,20 +184,35 @@ function normalizeVault(raw: Partial<VaultData>): VaultData {
   };
 }
 
-async function loadVault(): Promise<VaultData> {
-  if (isNetlifyBlobsAvailable()) {
-    const store = getStore({ name: 'megathil-vault', consistency: 'strong' });
+function getBlobsStore() {
+  const raw =
+    (globalThis as { netlifyBlobsContext?: unknown }).netlifyBlobsContext ||
+    (process.env.NETLIFY_BLOBS_CONTEXT || '').trim();
+  if (typeof raw === 'string' && raw) {
     try {
-      const stored = (await store.get('vault.json', { type: 'json' })) as Partial<VaultData> | null;
-      if (stored && typeof stored === 'object') {
-        const normalized = normalizeVault(stored);
-        if (!stored.sessionSecret) {
-          await store.setJSON('vault.json', normalized);
-        }
-        return normalized;
+      const parsed = JSON.parse(Buffer.from(raw, 'base64').toString('utf8')) as {
+        uncachedEdgeURL?: string;
+      };
+      if (parsed && parsed.uncachedEdgeURL) {
+        return getStore({ name: 'megathil-vault', consistency: 'strong' });
       }
     } catch {
-      // Fall through to initialize fresh vault
+      // fall through to standard store
+    }
+  }
+  return getStore('megathil-vault');
+}
+
+async function loadVault(): Promise<VaultData> {
+  if (isNetlifyBlobsAvailable()) {
+    const store = getBlobsStore();
+    const stored = (await store.get('vault.json', { type: 'json' })) as Partial<VaultData> | null;
+    if (stored && typeof stored === 'object') {
+      const normalized = normalizeVault(stored);
+      if (!stored.sessionSecret) {
+        await store.setJSON('vault.json', normalized);
+      }
+      return normalized;
     }
     const fresh = createInitialVault();
     await store.setJSON('vault.json', fresh);
@@ -230,7 +245,7 @@ async function loadVault(): Promise<VaultData> {
 
 async function saveVault(vault: VaultData): Promise<void> {
   if (isNetlifyBlobsAvailable()) {
-    const store = getStore({ name: 'megathil-vault', consistency: 'strong' });
+    const store = getBlobsStore();
     await store.setJSON('vault.json', vault);
     return;
   }
