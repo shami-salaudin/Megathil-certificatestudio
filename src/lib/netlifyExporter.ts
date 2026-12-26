@@ -1138,11 +1138,12 @@ export async function buildNetlifyZipBlob(params: {
   const zip = new JSZip();
 
   let logoDataUrl = '';
+  let logoBlob: Blob | null = null;
   try {
     const res = await fetch('/assets/cert/megathil.png');
     if (res.ok) {
       const blob = await res.blob();
-      zip.file('assets/megathil.png', blob);
+      logoBlob = blob;
       logoDataUrl = await new Promise<string>((resolve) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result || ''));
@@ -1152,6 +1153,9 @@ export async function buildNetlifyZipBlob(params: {
     }
   } catch {
     // Fallback keeps ./assets/megathil.png path
+  }
+  if (!logoDataUrl && logoBlob) {
+    zip.file('assets/megathil.png', logoBlob);
   }
 
   zip.file(
@@ -1198,5 +1202,9 @@ export async function buildNetlifyZipBlob(params: {
     zip.file(`index/${sk}.json`, JSON.stringify(shards[sk]));
   });
 
-  return zip.generateAsync({ type: 'blob' });
+  return zip.generateAsync({
+    type: 'blob',
+    compression: 'DEFLATE',
+    compressionOptions: { level: 9 },
+  });
 }

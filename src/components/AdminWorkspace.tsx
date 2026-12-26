@@ -150,6 +150,33 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     }
   };
 
+  const handlePingNetlify = async () => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/admin/netlify/ping', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const text = await res.text();
+      let data: { ok?: boolean; name?: string; url?: string; error?: string } = {};
+      try {
+        data = JSON.parse(text);
+      } catch {
+        // non-JSON response
+      }
+      if (res.ok && data.ok) {
+        setFeedback(`Netlify connected: ${data.name} (${data.url}). Auto-Deploy is ready.`);
+      } else {
+        setFeedback(data.error || `Netlify check failed (${res.status}).`);
+      }
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Could not reach Netlify.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handlePublishBatch = async (batchId: string, overwrite = false) => {
     setBusy(true);
     setFeedback(null);
@@ -238,9 +265,12 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       } else {
         const ab = await zipBlob.arrayBuffer();
         const bytes = new Uint8Array(ab);
-        let bin = '';
-        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-        const zipBase64 = btoa(bin);
+        const chunks: string[] = [];
+        const chunkSize = 0x8000;
+        for (let i = 0; i < bytes.length; i += chunkSize) {
+          chunks.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
+        }
+        const zipBase64 = btoa(chunks.join(''));
         const upRes = await fetch('/api/admin/netlify-deploy-zip', {
           method: 'POST',
           headers: {
@@ -249,8 +279,21 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
           },
           body: JSON.stringify({ zipBase64 }),
         });
-        const upData = await upRes.json();
-        if (!upRes.ok) throw new Error(upData.error || 'Netlify API deploy failed.');
+        const rawText = await upRes.text();
+        let upData: { ok?: boolean; url?: string; error?: string } = {};
+        try {
+          upData = JSON.parse(rawText);
+        } catch {
+          // non-JSON response (e.g. 413 / 502 HTML from Netlify)
+        }
+        if (!upRes.ok) {
+          if (upRes.status === 413) {
+            throw new Error(
+              'Deploy ZIP is too large for serverless upload (over 6 MB). Click "Download Netlify ZIP" and drag it into Netlify instead.'
+            );
+          }
+          throw new Error(upData.error || `Netlify deploy failed (HTTP ${upRes.status}).`);
+        }
         setFeedback(`Deployed live to ${upData.url}`);
       }
     } catch (err) {
@@ -488,6 +531,15 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   <PlugZap className="w-3.5 h-3.5" />
                   Test Google Sheet
                 </button>
+                <button
+                  type="button"
+                  onClick={handlePingNetlify}
+                  disabled={busy}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <PlugZap className="w-3.5 h-3.5" />
+                  Test Netlify
+                </button>
               </div>
             </form>
 
@@ -598,25 +650,32 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                 </div>
               </div>
 
-              <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleDownloadOrDeployNetlify(false)}
-                  disabled={busy}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 text-xs font-semibold text-slate-800 hover:bg-slate-50"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  Download Netlify ZIP
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleDownloadOrDeployNetlify(true)}
-                  disabled={busy || !config?.netlifyConfigured}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 disabled:opacity-40"
-                >
-                  <CloudUpload className="w-3.5 h-3.5" />
-                  Auto-Deploy to Netlify
-                </button>
+              <div className="pt-3 border-t border-slate-200 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadOrDeployNetlify(false)}
+                    disabled={busy}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Download Netlify ZIP
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadOrDeployNetlify(true)}
+                    disabled={busy || !config?.netlifyConfigured}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 disabled:opacity-40"
+                  >
+                    <CloudUpload className="w-3.5 h-3.5" />
+                    Auto-Deploy to Netlify
+                  </button>
+                </div>
+                {!config?.netlifyConfigured && (
+                  <p className="text-[11px] text-slate-500">
+                    To enable Auto-Deploy, enter your Netlify Site ID (or <span className="font-mono">verify-megathil.netlify.app</span>) and Personal Access Token on the left, then click <strong>Save Server Config</strong>.
+                  </p>
+                )}
               </div>
             </section>
           </div>

@@ -1438,7 +1438,11 @@ export function createStudioApp() {
         vault.config.googleAdminKey = b.googleAdminKey.trim();
       }
       if (typeof b.netlifySiteId === 'string' && b.netlifySiteId.trim()) {
-        vault.config.netlifySiteId = b.netlifySiteId.trim();
+        vault.config.netlifySiteId = b.netlifySiteId
+          .trim()
+          .replace(/^https?:\/\//i, '')
+          .replace(/\/.*$/, '')
+          .trim();
       }
       if (typeof b.netlifyAuthToken === 'string' && b.netlifyAuthToken.trim()) {
         vault.config.netlifyAuthToken = b.netlifyAuthToken.trim();
@@ -2031,15 +2035,66 @@ export function createStudioApp() {
   );
 
   apiRouter.post(
+    '/admin/netlify/ping',
+    requireAdmin,
+    wrap(async (req, res) => {
+      const vault = (req as express.Request & { authVault: VaultData }).authVault;
+      const token = (vault.config.netlifyAuthToken || process.env.NETLIFY_AUTH_TOKEN || '').trim();
+      const rawSiteId = (vault.config.netlifySiteId || process.env.NETLIFY_SITE_ID || '').trim();
+      const siteId = rawSiteId.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').trim();
+      if (!token || !siteId) {
+        res.status(400).json({
+          ok: false,
+          error: 'Enter both your Netlify Site ID (or full domain) and Personal Access Token, then click Save Server Config.',
+        });
+        return;
+      }
+      try {
+        const r = await fetch(`https://api.netlify.com/api/v1/sites/${encodeURIComponent(siteId)}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const text = await r.text();
+        let json: { name?: string; ssl_url?: string; url?: string; message?: string; error?: string } = {};
+        try {
+          json = JSON.parse(text);
+        } catch {
+          // non-JSON response
+        }
+        if (!r.ok) {
+          const reason =
+            r.status === 401
+              ? 'Invalid or expired Netlify Personal Access Token.'
+              : r.status === 404
+                ? `Site "${siteId}" not found. Use your Netlify Site ID (UUID) or full domain (e.g. verify-megathil.netlify.app).`
+                : json.message || json.error || `Netlify API error (${r.status}).`;
+          res.status(r.status).json({ ok: false, error: reason });
+          return;
+        }
+        res.json({
+          ok: true,
+          name: json.name || siteId,
+          url: json.ssl_url || json.url || vault.config.baseUrl,
+        });
+      } catch (err) {
+        res.status(502).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Unable to reach Netlify API.',
+        });
+      }
+    })
+  );
+
+  apiRouter.post(
     '/admin/netlify-deploy-zip',
     requireAdmin,
     wrap(async (req, res) => {
       const vault = (req as express.Request & { authVault: VaultData }).authVault;
       const token = (vault.config.netlifyAuthToken || process.env.NETLIFY_AUTH_TOKEN || '').trim();
-      const siteId = (vault.config.netlifySiteId || process.env.NETLIFY_SITE_ID || '').trim();
+      const rawSiteId = (vault.config.netlifySiteId || process.env.NETLIFY_SITE_ID || '').trim();
+      const siteId = rawSiteId.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').trim();
       const zipBase64 = String(req.body?.zipBase64 || '');
       if (!token || !siteId) {
-        res.status(400).json({ error: 'Configure Netlify Site ID and Access Token in Admin Settings first.' });
+        res.status(400).json({ error: 'Configure Netlify Site ID and Personal Access Token in Admin Settings first.' });
         return;
       }
       if (!zipBase64) {
@@ -2056,12 +2111,28 @@ export function createStudioApp() {
           },
           body: zipBuf,
         });
-        const json = (await deployRes.json()) as { id?: string; ssl_url?: string; error?: string };
+        const rawText = await deployRes.text();
+        let json: { id?: string; ssl_url?: string; url?: string; message?: string; error?: string } = {};
+        try {
+          json = JSON.parse(rawText);
+        } catch {
+          // non-JSON response
+        }
         if (!deployRes.ok) {
-          res.status(deployRes.status).json({ error: json.error || 'Netlify API deploy failed.' });
+          const reason =
+            deployRes.status === 401
+              ? 'Invalid or expired Netlify Personal Access Token. Generate a new token in Netlify User Settings → Applications.'
+              : deployRes.status === 404
+                ? `Netlify site "${siteId}" not found. Paste your Site ID (UUID) or full domain like verify-megathil.netlify.app.`
+                : json.message || json.error || `Netlify API deploy failed (${deployRes.status}).`;
+          res.status(deployRes.status).json({ error: reason });
           return;
         }
-        res.json({ ok: true, deployId: json.id, url: json.ssl_url || vault.config.baseUrl });
+        res.json({
+          ok: true,
+          deployId: json.id,
+          url: json.ssl_url || json.url || vault.config.baseUrl,
+        });
       } catch (err) {
         res.status(502).json({ error: err instanceof Error ? err.message : 'Netlify upload error.' });
       }
