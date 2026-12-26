@@ -2,8 +2,8 @@
 
 [← API Reference](./api-reference.md) · [Docs Index](./README.md) · [Security Policy →](../SECURITY.md)
 
-**Studio Site:** `https://megathil-certificate.netlify.app/` (Netlify Functions + Blobs)  
-**Public Verification Site:** `https://verify-megathil.netlify.app/` (Separate static Netlify site)
+**Studio Site:** `https://<your-studio-domain>` (Netlify Functions + Blobs)  
+**Public Verification Site:** `https://<your-verify-domain>` (Separate static Netlify site, e.g. `verify-megathil.netlify.app`)
 
 ---
 
@@ -41,7 +41,7 @@ Local data persists in `data/vault.json` (git-ignored). Verify `GET /api/health`
 `netlify.toml` handles build (`npm run build`), publish (`dist`), esbuild bundling (`netlify/functions`), and `/api/*` → `/.netlify/functions/api/:splat` redirects.
 
 1. Push updates to GitHub.
-2. Connect repo to `megathil-certificate.netlify.app` with Netlify Functions enabled.
+2. Connect repo to your private Studio Netlify site with Netlify Functions enabled.
 3. Add environment variables (`ADMIN_PASSCODE` and `SESSION_SECRET` recommended).
 4. Verify `GET /api/health` returns `{"ok":true,"storage":"netlify-blobs"}`.
 

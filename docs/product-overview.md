@@ -7,7 +7,7 @@
 **Brand / Organization:** Megathil Endeavours (OPC) Private Limited  
 **Support Contact (Public Portal):** `contactus@megathil.com`  
 **Production Environments:**
-- **Studio Workspace:** `https://megathil-certificate.netlify.app/`
+- **Studio Workspace:** Self-hosted / private team deployment (`https://<your-studio-domain>`)
 - **Public Verification Portal:** `https://verify-megathil.netlify.app/`
 
 ---
@@ -18,7 +18,7 @@
 
 Before CertSign Studio, issuing certificates required manual graphic editing, fragile spreadsheet mail-merges, and email-based verification requests from employers. CertSign Studio unifies the entire lifecycle into two decoupled web applications:
 
-1. **Private Studio (`megathil-certificate.netlify.app`)** — An access-controlled internal workspace where Admins and Certificate Managers design Canva-style certificate templates, upload Excel/CSV rosters, generate cryptographically signed PDFs/registers, edit Google Sheet records, and publish updates.
+1. **Private Studio (Self-Hosted)** — An access-controlled internal workspace where Admins and Certificate Managers design Canva-style certificate templates, upload Excel/CSV rosters, generate cryptographically signed PDFs/registers, edit Google Sheet records, and publish updates.
 2. **Public Verification Portal (`verify-megathil.netlify.app`)** — A fast, zero-login static site hosted on Netlify CDN (with live Google Sheet backup) where students, employers, and recruiters verify credentials in milliseconds, download authentic PDF/PNG copies, and share verified achievements directly to LinkedIn.
 
 ---
@@ -87,7 +87,7 @@ Before CertSign Studio, issuing certificates required manual graphic editing, fr
 - Signed stateless **HMAC-SHA256 session tokens** with 12-hour expiry.
 
 ### 4.2 Studio — Visual Template Designer
-- **4 Built-in Templates:** `Megathil x EGS Pillay`, `Royal Gold`, `Modern Navy`, and `Blank`.
+- **4 Built-in Templates:** `Megathil Standard` (editable partner layout), `Royal Gold`, `Modern Navy`, and `Blank`.
 - **New Template Creator Modal** with 6 presets: Upload Your Background, Blank Landscape (A4), Blank Portrait (A4), Classic Gold Frame, Modern Navy Accent, Megathil Standard.
 - **Canvas Editor:** Click-to-select, drag-to-move, corner/edge resize handles, smart center/edge **snap guides**, Undo/Redo stack, arrow-key nudging, `Ctrl+D` duplicate, Lock/Unlock layers, Center H/V, zoom (`Fit` / `75%` / `100%` / `150%`), drag-and-drop image upload.
 - **Elements:** Rich text (`**bold**`, `^^italic^^`, `~~underline~~`, auto-fit, shadows, `{{placeholders}}`), Images, Shapes, Divider Lines, Decorative SVGs (seal, divider, corner, stars), and crisp **Verification QR** element.
@@ -127,7 +127,7 @@ Logo-only minimal header, concise safety indicator, `contactus@megathil.com`, si
 5. Rotating the Ed25519 keypair invalidates signatures created by the previous key against the updated verifier.
 6. Audit log entries are stored in Google Sheet `AuditLog` tab rather than a dedicated Studio UI view.
 7. Auth tokens stay in React memory (tab refresh locks Studio again for shared-PC safety).
-8. Built-in `megathil` template contains EGS Pillay program text/dates by default; clone or create a new template for other cohorts.
+8. The default built-in `megathil` template includes sample institutional program text/dates; customize or create a new template for each cohort.
 
 ---
 

@@ -3,7 +3,7 @@
 [← Product Overview](./product-overview.md) · [Docs Index](./README.md) · [Next: Verifier Guide →](./verifier-guide.md)
 
 **Audience:** Studio Administrators and Certificate Managers / Designers  
-**Studio URL:** `https://megathil-certificate.netlify.app/`  
+**Studio URL:** Your private Studio deployment (`https://<your-studio-domain>`)  
 **Public Verify Site:** `https://verify-megathil.netlify.app/`
 
 ---
@@ -33,7 +33,7 @@ The **Unlock Studio** screen has three tabs:
 The **Studio** tab is a drag-and-drop visual designer similar to Canva.
 
 ### Choosing or Creating a Template
-- **Switch Templates:** Click any template in the template bar (`Megathil x EGS Pillay`, `Royal Gold`, `Modern Navy`, `Blank`, or your saved custom templates).
+- **Switch Templates:** Click any template in the template bar (`Megathil Standard`, `Royal Gold`, `Modern Navy`, `Blank`, or your saved custom templates).
 - **Create a New Template:** Click **+ New Template** to choose from 6 starter presets:
   1. **Upload Your Background** — Upload a clean PNG/JPG exported from Canva, Figma, or Photoshop.
   2. **Blank Landscape (A4)** — `297 × 210 mm` horizontal canvas.

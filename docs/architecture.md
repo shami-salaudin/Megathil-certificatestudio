@@ -12,7 +12,7 @@ Megathil CertSign uses a **decoupled two-site architecture** so internal signing
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────────┐
-│                   STUDIO SITE (megathil-certificate.netlify.app)           │
+│                  PRIVATE STUDIO SITE (<your-studio-domain>)                │
 │                                                                            │
 │  ┌────────────────────────────────────┐   ┌────────────────────────────┐   │
 │  │ React 19 + Vite SPA (dist/)        │   │ Express API (server/app.ts)│   │

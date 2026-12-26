@@ -1,55 +1,54 @@
 # Megathil CertSign Studio
 
-Cryptographically signed digital certificate design, batch issuance, and instant public verification platform built for **Megathil Endeavours (OPC) Private Limited**.
+An end-to-end digital certificate design, cryptographic signing, batch issuance, and instant verification platform built by **Megathil Endeavours (OPC) Private Limited**.
 
-- **Studio Workspace (Private):** `https://megathil-certificate.netlify.app/`
 - **Public Verification Portal:** `https://verify-megathil.netlify.app/`
-- **Support:** `contactus@megathil.com`
+- **Contact / Support:** `contactus@megathil.com`
 
 ---
 
-## Why This Exists
+## Overview
 
-Issuing verifiable certificates should not require manual Photoshop edits, fragile mail-merges, unreadable QR codes, or sharing secret keys with every designer.
+Issuing trustworthy certificates shouldn't require manual image editing, fragile mail-merges, unreadable QR codes, or sharing secret signing keys with every designer.
 
-**Megathil CertSign Studio** separates credential authoring from public verification:
+**Megathil CertSign Studio** separates internal authoring from public verification across two decoupled apps:
 
-1. **Private Studio** — Role-based internal app (`Admin` & `Certificate Manager`) with a Canva-style drag-and-drop template editor, dynamic Excel roster import, server-side **Ed25519** signing, print-ready PDF/ZIP generation, and Google Sheet sync.
-2. **Public Verification Portal** — Zero-login, ultra-fast static site on Netlify CDN (with live Google Sheet backup) featuring parallel CDN + live revocation checks, official PDF/PNG downloads, and one-click **Share on LinkedIn** (pre-filled post + Add to Profile).
+1. **Private Studio (Self-Hosted / Team Only)** — Role-based internal workspace (`Admin` & `Certificate Manager`) featuring a Canva-style drag-and-drop template editor, dynamic Excel roster import, server-side **Ed25519** signing, print-ready PDF/ZIP export, and Google Sheets synchronization.
+2. **Public Verification Portal (Static CDN)** — Zero-login verification website hosted on Netlify CDN (with live Google Sheet backup), parallel CDN + live revocation checks, official PDF/PNG downloads, and one-click **Share on LinkedIn**.
 
 ---
 
-## Key Capabilities
+## Features
 
-- **Canva-Style Template Studio:** 6 starter presets, drag/resize/snap canvas, Undo/Redo, arrow nudging, rich text formatting (`**bold**`, `^^italic^^`, `~~underline~~`), dynamic `{{placeholders}}`, and v1/v2 JSON import/export.
-- **Crisp, Scannable QR Codes:** Short `?id=` verification links rendered with a 4-module ISO/IEC 18004 quiet zone and integer-pixel bitmaps (Version 4, 33×33, EC `M`) for instant phone camera scanning.
-- **Server-Side Ed25519 Security:** Private signing keys never leave the server; Manager accounts sign batches without ever seeing signing keys, Netlify tokens, or Google Admin keys.
-- **Excel Batch Issuance:** Download a dynamic **Example Excel** tailored to the active template, upload up to 2,000 rows, and export Individual PDFs ZIP, Combined Print PDF, and Signed Excel Register.
-- **Google Sheet Sync (`Code.gs v5.2`):** Zero-loss compatibility with legacy 6-column sheets, overwrite protection, inline sheet editor, and instant revocation updates.
-- **Sub-Second Verification:** Parallel static CDN shard (`index/<hex>.json`) + live Google Sheet lookup, local template caching, 450 ms font-ready cap, and background live revocation confirmation.
-- **LinkedIn Growth Loop:** Built-in Share modal with editable pre-filled caption, post composer deep link, and LinkedIn Licenses & Certifications profile link.
-- **LMS & Mobile API:** Key-authenticated REST endpoints (`/api/v1/certificates/issue`, `/api/v1/certificates/:id`) for automated course-completion issuance.
+- **Visual Template Studio:** 6 starter presets, drag/resize/snap canvas, Undo/Redo, arrow nudging, rich text (`**bold**`, `^^italic^^`, `~~underline~~`), dynamic `{{placeholders}}`, and v1/v2 JSON import/export.
+- **Camera-Friendly QR Codes:** Short `?id=` verification links rendered with a 4-module ISO/IEC 18004 quiet zone and integer-pixel bitmaps (Version 4, 33×33, EC Level `M`).
+- **Server-Side Ed25519 Signing:** Private signing keys stay strictly on the server; Certificate Managers sign batches without ever seeing signing keys, deployment tokens, or Admin secrets.
+- **Batch Excel Issuance:** Auto-generated **Example Excel** tailored to the active template, up to 2,000 rows per batch, Individual PDFs ZIP, Combined Print PDF, and Signed Excel Register.
+- **Google Sheet Sync (`Code.gs v5.2`):** Backward-compatible with legacy 6-column sheets, overwrite protection, inline sheet editor, and live revocation status.
+- **Fast Verification Pipeline:** Parallel static CDN shard (`index/<hex>.json`) + live Google Sheet lookup, browser template caching, 450 ms font cap, and background live revocation confirmation.
+- **LinkedIn Sharing Loop:** Pre-filled editable post caption, one-click LinkedIn composer link, and LinkedIn Licenses & Certifications profile deep link.
+- **LMS & Mobile API:** Key-authenticated REST endpoints (`/api/v1/certificates/issue`, `/api/v1/certificates/:id`) for automated issuance.
 
 ---
 
 ## Documentation
 
-Browse the complete documentation inside [`/docs`](./docs/README.md):
+Full documentation lives inside [`/docs`](./docs/README.md):
 
-| Document | Audience | Contents |
+| Guide | Audience | Summary |
 | --- | --- | --- |
-| **[Documentation Index](./docs/README.md)** | Everyone | Full guide map & reading paths by role |
-| **[Product Overview & PRD](./docs/product-overview.md)** | PM / Stakeholders | Vision, personas, RBAC matrix, scope, limits & roadmap |
-| **[User & Operations Manual](./docs/user-guide.md)** | Admins & Managers | Setup, template design, Excel batches, Sheet editor & publishing |
+| **[Documentation Index](./docs/README.md)** | Everyone | Reading paths by role |
+| **[Product Overview](./docs/product-overview.md)** | PM / Stakeholders | Goals, personas, RBAC matrix, scope & roadmap |
+| **[User & Operations Manual](./docs/user-guide.md)** | Admins & Managers | Studio editor, Excel batches, Sheet editor & publishing |
 | **[Verifier & Student Guide](./docs/verifier-guide.md)** | Students & Employers | QR/ID verification, statuses, downloads & LinkedIn sharing |
-| **[Architecture & Data Model](./docs/architecture.md)** | Tech Leads & Engineers | Dual runtime, Vault schema, Ed25519 crypto, QR & CDN fast-path |
-| **[API & Apps Script Reference](./docs/api-reference.md)** | Integrators & Devs | Studio/Admin/Public/LMS REST API & `Code.gs v5.2` protocol |
-| **[Deployment & Ops Runbook](./docs/deployment-runbook.md)** | DevOps & Admins | Env vars, Netlify setup, Sheet upgrade, key rotation & troubleshooting |
-| **[Security Policy](./SECURITY.md)** | Security Reviewers | Crypto model, headers, secret handling & disclosure |
+| **[Architecture & Data Model](./docs/architecture.md)** | Engineers | Dual runtime, Vault schema, Ed25519 crypto & fast-path design |
+| **[API & Apps Script Reference](./docs/api-reference.md)** | Integrators | REST API endpoints & `Code.gs v5.2` protocol |
+| **[Self-Hosting & Deployment Guide](./docs/deployment-runbook.md)** | DevOps | Env vars, Netlify setup, Sheet upgrade & troubleshooting |
+| **[Security Policy](./SECURITY.md)** | Security Reviewers | Threat model, secret hygiene & disclosure |
 
 ---
 
-## Quick Start (Local Development)
+## Quick Start
 
 **Prerequisites:** Node.js 20+ and npm.
 
@@ -68,25 +67,16 @@ npm run lint
 npm run build
 ```
 
-Local state is stored in `data/vault.json` (git-ignored). In production on Netlify, state automatically persists in **Netlify Blobs** (`megathil-vault`).
+Local state persists in `data/vault.json` (git-ignored). When deployed to Netlify, state persists in **Netlify Blobs** (`megathil-vault`).
 
 ---
 
-## Project Structure
+## Notice for Public Forks / Deployments
 
-```text
-├── netlify.toml                  # Netlify build, esbuild functions, & /api redirects
-├── netlify/functions/api.ts      # Serverless API handler (connectLambda + serverless-http)
-├── server.ts                     # Local Express + Vite dev/prod entry point
-├── server/app.ts                 # Shared API, Auth, Ed25519 signing, Vault & Code.gs v5.2
-├── public/assets/cert/           # Default Megathil & partner visual assets
-├── src/
-│   ├── App.tsx                   # App shell, routing, auth state & error boundary
-│   ├── components/               # AuthGate, Studio, BatchSign, Verify, Admin, SheetEditor
-│   ├── lib/                      # crypto, renderer, megathilTemplates, netlifyExporter
-│   └── types/cert.ts             # Shared TypeScript interfaces
-└── docs/                         # Complete product, user, architecture, API & ops docs
-```
+Before publishing or forking this repository publicly:
+- **Replace brand & signature assets:** Swap out the sample files in `public/assets/cert/` (especially any real handwritten signature image such as `sign.png` and partner logos) with your own assets—or upload signatures privately inside the Studio UI instead of committing them to Git.
+- **Never commit secrets:** Keep `.env`, `data/vault.json`, Apps Script `ADMIN_KEY`, Netlify tokens, and `mgt_live_*` API keys strictly out of source control.
+- **Review default templates:** Customize the starter template copy in `src/lib/megathilTemplates.ts` before issuing certificates for your organization.
 
 ---
 
@@ -99,8 +89,8 @@ Local state is stored in `data/vault.json` (git-ignored). In production on Netli
 
 ---
 
-## Security & Support
+## License & Contact
 
-- Never commit `.env`, API tokens, signing keys, or `data/vault.json`.
-- See **[SECURITY.md](./SECURITY.md)** for full security architecture and vulnerability reporting.
-- Questions or verification issues: **`contactus@megathil.com`**.
+All rights reserved by **Megathil Endeavours (OPC) Private Limited** unless a separate license file is added to this repository.
+
+- Questions, verification help, or security reports: **`contactus@megathil.com`**

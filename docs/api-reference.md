@@ -80,7 +80,7 @@ Requires header: `x-api-key: mgt_live_<key>`
 
 ```bash
 # Issue a signed certificate
-curl -X POST https://megathil-certificate.netlify.app/api/v1/certificates/issue \
+curl -X POST https://<your-studio-domain>/api/v1/certificates/issue \
   -H "Content-Type: application/json" \
   -H "x-api-key: mgt_live_YOUR_KEY" \
   -d '{
@@ -92,7 +92,7 @@ curl -X POST https://megathil-certificate.netlify.app/api/v1/certificates/issue 
   }'
 
 # Check certificate status
-curl https://megathil-certificate.netlify.app/api/v1/certificates/MGT-LMS-0004-9P4R7K \
+curl https://<your-studio-domain>/api/v1/certificates/MGT-LMS-0004-9P4R7K \
   -H "x-api-key: mgt_live_YOUR_KEY"
 ```
 
