@@ -21,16 +21,15 @@ function buildPublicNetlifyHtml(params: {
   allowDownloads: boolean;
   sheetApiUrl: string;
   publicKeyB64: string;
+  logoDataUrl?: string;
 }): string {
-  const org = escapeHtml(params.orgName || 'Megathil Endeavours');
-  const headline = escapeHtml(params.headline || 'Verify Official Megathil Credentials');
-  const footer = escapeHtml(
-    params.footer || `${params.orgName || 'Megathil Endeavours'} (OPC) Private Limited`
-  );
+  const org = escapeHtml(params.orgName || 'Megathil');
+  const logoSrc = params.logoDataUrl || './assets/megathil.png';
+  const contactEmail = 'contactus@megathil.com';
 
   // Public key stays embedded silently in runtime JS for cryptographic checks — never shown in UI
   const bootConfig = JSON.stringify({
-    orgName: params.orgName || 'Megathil Endeavours',
+    orgName: params.orgName || 'Megathil',
     baseUrl: params.baseUrl || 'https://verify-megathil.netlify.app/',
     sheetApiUrl: (params.sheetApiUrl || '').trim(),
     allowDownloads: params.allowDownloads !== false,
@@ -44,20 +43,22 @@ function buildPublicNetlifyHtml(params: {
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="robots" content="noindex, nofollow" />
   <meta name="referrer" content="no-referrer" />
-  <title>${headline} — ${org}</title>
+  <title>Verify Certificate — ${org}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Cormorant+Garamond:ital,wght@0,400;0,600;0,700;1,400;1,600&family=DM+Sans:wght@400;500;600;700&family=Great+Vibes&family=JetBrains+Mono:wght@400;500;600&family=Lora:ital,wght@0,400;0,600;0,700;1,400&family=Montserrat:wght@400;600;700&family=Playfair+Display:ital,wght@0,600;0,700;1,600&family=Plus+Jakarta+Sans:wght@600;700;800&family=Poppins:wght@400;600;700&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg: #f8fafc;
+      --bg: #f6f7fb;
       --surface: #ffffff;
-      --navy: #1b2a47;
-      --navy-deep: #0f172a;
-      --gold: #b8892b;
       --ink: #0f172a;
-      --muted: #475569;
+      --ink-2: #334155;
+      --muted: #64748b;
       --line: #e2e8f0;
+      --navy: #0f172a;
+      --navy-hover: #1e293b;
+      --li: #0a66c2;
+      --li-hover: #004182;
       --ok: #15803d;
       --ok-bg: #f0fdf4;
       --ok-line: #bbf7d0;
@@ -66,18 +67,26 @@ function buildPublicNetlifyHtml(params: {
       --bad-line: #fecaca;
     }
     * { box-sizing: border-box; }
-    html { scroll-behavior: smooth; }
+    html, body { height: 100%; }
     body {
       margin: 0;
       font-family: "DM Sans", system-ui, -apple-system, sans-serif;
-      background: var(--bg);
+      background:
+        radial-gradient(900px 420px at 50% -120px, rgba(30, 58, 138, 0.06), transparent 70%),
+        var(--bg);
       color: var(--ink);
-      line-height: 1.6;
+      line-height: 1.5;
       -webkit-font-smoothing: antialiased;
+      display: flex;
+      flex-direction: column;
+      min-height: 100vh;
     }
-    .container { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+    .container { width: 100%; max-width: 980px; margin: 0 auto; padding: 0 20px; }
+
+    /* Minimal logo-only top bar */
     .topbar {
-      background: var(--surface);
+      background: rgba(255, 255, 255, 0.94);
+      backdrop-filter: blur(10px);
       border-bottom: 1px solid var(--line);
       position: sticky;
       top: 0;
@@ -88,181 +97,223 @@ function buildPublicNetlifyHtml(params: {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 32px;
+      gap: 16px;
     }
-    .wordmark {
-      font-family: "Plus Jakarta Sans", sans-serif;
-      font-weight: 800;
-      font-size: 18px;
-      letter-spacing: -0.02em;
-      color: var(--navy);
+    .brand-logo {
+      display: inline-flex;
+      align-items: center;
       text-decoration: none;
-      white-space: nowrap;
       flex-shrink: 0;
     }
-    .nav {
+    .brand-logo img {
+      height: 38px;
+      width: auto;
+      display: block;
+      object-fit: contain;
+    }
+    .topbar-right {
       display: flex;
       align-items: center;
-      gap: 28px;
-      overflow-x: auto;
+      gap: 16px;
+      font-size: 13px;
+      color: var(--muted);
     }
-    .nav a {
-      font-size: 14px;
+    .safety-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--ok);
+      font-weight: 600;
+      font-size: 12.5px;
+      white-space: nowrap;
+    }
+    .contact-link {
+      color: var(--ink-2);
+      text-decoration: none;
       font-weight: 500;
-      color: var(--muted);
-      text-decoration: none;
       white-space: nowrap;
-      flex-shrink: 0;
-      transition: color 150ms ease;
     }
-    .nav a:hover { color: var(--navy); text-decoration: underline; text-underline-offset: 6px; }
-    .nav-cta {
-      padding: 9px 18px;
-      border-radius: 8px;
-      background: var(--navy);
-      color: #fff;
-      font-size: 13px;
-      font-weight: 600;
-      text-decoration: none;
-      white-space: nowrap;
-      flex-shrink: 0;
-    }
-    .nav-cta:hover { background: var(--navy-deep); }
+    .contact-link:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 4px; }
 
-    .hero {
-      background: var(--surface);
-      border-bottom: 1px solid var(--line);
-      padding: 56px 0 64px;
+    /* Main centered verify stage */
+    main {
+      flex: 1;
+      padding: 56px 0 48px;
     }
-    .hero-kicker {
-      font-size: 13px;
-      font-weight: 600;
-      color: var(--gold);
-      margin: 0 0 12px;
-    }
-    .hero h1 {
-      font-family: "Plus Jakarta Sans", sans-serif;
-      font-size: clamp(2rem, 3.8vw, 3rem);
-      font-weight: 800;
-      letter-spacing: -0.025em;
-      line-height: 1.15;
-      color: var(--navy-deep);
-      margin: 0 0 14px;
+    .verify-shell {
       max-width: 720px;
-      text-wrap: balance;
+      margin: 0 auto;
+      text-align: center;
     }
-    .hero-sub {
-      color: var(--muted);
-      font-size: 16px;
-      max-width: 680px;
-      margin: 0 0 28px;
+    .verify-shell h1 {
+      font-family: "Plus Jakarta Sans", sans-serif;
+      font-size: clamp(1.9rem, 4vw, 2.65rem);
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.12;
+      color: var(--ink);
+      margin: 0 0 22px;
     }
     .lookup-card {
-      background: var(--bg);
+      background: var(--surface);
       border: 1px solid var(--line);
-      border-radius: 14px;
-      padding: 10px;
-      max-width: 820px;
+      border-radius: 16px;
+      padding: 8px;
+      box-shadow: 0 18px 40px -28px rgba(15, 23, 42, 0.25);
     }
     .lookup-form {
       display: flex;
       flex-wrap: wrap;
-      gap: 10px;
+      gap: 8px;
       align-items: center;
     }
     .lookup-form input {
       flex: 1;
-      min-width: 240px;
-      border: 1px solid var(--line);
-      background: var(--surface);
-      border-radius: 9px;
+      min-width: 220px;
+      border: 0;
+      background: transparent;
+      border-radius: 10px;
       padding: 13px 16px;
       font-family: "JetBrains Mono", monospace;
       font-size: 14px;
       color: var(--ink);
       outline: none;
     }
-    .lookup-form input:focus { border-color: var(--navy); }
+    .lookup-form input::placeholder {
+      font-family: "DM Sans", sans-serif;
+      color: #94a3b8;
+    }
     .btn {
       border: 0;
-      border-radius: 9px;
-      padding: 13px 22px;
+      border-radius: 10px;
+      padding: 12px 20px;
       font-family: inherit;
       font-weight: 600;
-      font-size: 14px;
+      font-size: 13.5px;
       cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      text-decoration: none;
       background: var(--navy);
       color: #fff;
       white-space: nowrap;
-      flex-shrink: 0;
-      transition: background 150ms ease;
+      transition: background 150ms ease, transform 120ms ease;
     }
-    .btn:hover { background: var(--navy-deep); }
+    .btn:hover { background: var(--navy-hover); }
+    .btn:active { transform: translateY(1px); }
     .btn.secondary {
       background: var(--surface);
       color: var(--ink);
       border: 1px solid var(--line);
     }
-    .btn.secondary:hover { background: #f1f5f9; }
-    .lookup-hint {
-      margin: 10px 4px 2px;
-      font-size: 13px;
+    .btn.secondary:hover { background: #f8fafc; }
+    .btn.linkedin {
+      background: var(--li);
+      color: #fff;
+    }
+    .btn.linkedin:hover { background: var(--li-hover); }
+    .btn.sm { padding: 9px 14px; font-size: 13px; border-radius: 9px; }
+
+    .trust-row {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      margin-top: 16px;
+      font-size: 12.5px;
       color: var(--muted);
     }
+    .trust-row svg { color: var(--ok); flex-shrink: 0; }
+    .trust-dot { color: #cbd5e1; }
+
     .scanner-box {
-      margin-top: 14px;
+      margin: 14px auto 0;
       background: #0f172a;
-      border-radius: 10px;
-      padding: 12px;
+      border-radius: 12px;
+      padding: 10px;
       display: none;
-      max-width: 440px;
+      max-width: 400px;
     }
     .scanner-box video { width: 100%; border-radius: 8px; display: block; }
-    .scanner-box p { color: #cbd5e1; font-size: 12.5px; margin: 8px 0 0; }
+    .scanner-box p { color: #cbd5e1; font-size: 12px; margin: 8px 0 2px; }
 
-    .result-wrap { margin-top: 28px; }
+    /* Verification result card */
+    .result-wrap {
+      margin-top: 32px;
+      text-align: left;
+    }
     .result-panel {
       background: var(--surface);
       border: 1px solid var(--line);
-      border-radius: 14px;
-      padding: 28px;
+      border-radius: 18px;
+      padding: 24px;
+      box-shadow: 0 24px 60px -36px rgba(15, 23, 42, 0.22);
     }
     .status-banner {
       display: flex;
       flex-wrap: wrap;
-      align-items: flex-start;
+      align-items: center;
       justify-content: space-between;
-      gap: 16px;
-      padding: 18px 20px;
-      border-radius: 10px;
+      gap: 14px;
+      padding: 16px 18px;
+      border-radius: 12px;
       border: 1px solid var(--line);
     }
-    .status-banner.ok { background: var(--ok-bg); border-color: var(--ok-line); color: var(--ok); }
-    .status-banner.bad { background: var(--bad-bg); border-color: var(--bad-line); color: var(--bad); }
-    .status-banner h2 {
-      margin: 0 0 4px;
-      font-family: "Plus Jakarta Sans", sans-serif;
-      font-size: 18px;
+    .status-banner.ok { background: var(--ok-bg); border-color: var(--ok-line); }
+    .status-banner.bad { background: var(--bad-bg); border-color: var(--bad-line); }
+    .status-left { display: flex; align-items: flex-start; gap: 12px; }
+    .status-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      margin-top: 1px;
     }
-    .status-banner p { margin: 0; font-size: 14px; color: var(--ink); }
+    .status-banner.ok .status-icon { background: #dcfce7; color: var(--ok); }
+    .status-banner.bad .status-icon { background: #fee2e2; color: var(--bad); }
+    .status-banner h2 {
+      margin: 0;
+      font-family: "Plus Jakarta Sans", sans-serif;
+      font-size: 17px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+    .status-banner.ok h2 { color: #14532d; }
+    .status-banner.bad h2 { color: #7f1d1d; }
+    .status-banner p { margin: 2px 0 0; font-size: 13.5px; color: var(--ink-2); }
+
     .facts {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-      gap: 18px;
-      margin: 22px 0 0;
-      padding-top: 20px;
+      grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+      gap: 16px;
+      margin: 20px 0 0;
+      padding: 18px 2px 0;
       border-top: 1px solid var(--line);
     }
-    .fact dt { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
-    .fact dd { margin: 0; font-weight: 600; font-size: 15px; font-variant-numeric: tabular-nums; }
+    .fact dt { font-size: 11.5px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 3px; }
+    .fact dd { margin: 0; font-weight: 600; font-size: 14px; color: var(--ink); font-variant-numeric: tabular-nums; word-break: break-word; }
+
     .canvas-stage {
-      margin-top: 24px;
+      margin-top: 20px;
       background: #f1f5f9;
       border: 1px solid var(--line);
-      border-radius: 10px;
-      padding: 16px;
+      border-radius: 12px;
+      padding: 14px;
     }
-    canvas { display: block; width: 100%; height: auto; border-radius: 4px; background: #fff; }
+    canvas {
+      display: block;
+      width: 100%;
+      height: auto;
+      border-radius: 6px;
+      background: #fff;
+      box-shadow: 0 12px 30px -18px rgba(15, 23, 42, 0.25);
+    }
+
     .action-bar {
       display: flex;
       flex-wrap: wrap;
@@ -270,54 +321,30 @@ function buildPublicNetlifyHtml(params: {
       justify-content: space-between;
       gap: 12px;
       margin-top: 18px;
+      padding-top: 16px;
+      border-top: 1px solid var(--line);
     }
-    .action-buttons { display: flex; flex-wrap: wrap; gap: 10px; }
-    .timestamp { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .action-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+    .timestamp { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 
-    .section { padding: 64px 0; }
-    .section-alt { background: var(--surface); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
-    .section-title {
-      font-family: "Plus Jakarta Sans", sans-serif;
-      font-size: clamp(1.4rem, 2.4vw, 1.9rem);
-      font-weight: 700;
-      color: var(--navy-deep);
-      margin: 0 0 10px;
-    }
-    .section-lead { color: var(--muted); font-size: 15px; max-width: 640px; margin: 0 0 36px; }
-    .steps-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-      gap: 24px;
-    }
-    .step-item {
+    /* Loading state */
+    .loading-card {
+      margin-top: 32px;
+      padding: 28px;
       background: var(--surface);
       border: 1px solid var(--line);
-      border-radius: 12px;
-      padding: 24px;
+      border-radius: 16px;
+      text-align: center;
+      font-size: 14px;
+      color: var(--muted);
     }
-    .step-num {
-      font-family: "JetBrains Mono", monospace;
-      font-size: 13px;
-      font-weight: 600;
-      color: var(--gold);
-      margin-bottom: 10px;
-    }
-    .step-item h3 {
-      font-family: "Plus Jakarta Sans", sans-serif;
-      font-size: 16px;
-      margin: 0 0 8px;
-      color: var(--navy-deep);
-    }
-    .step-item p { margin: 0; font-size: 14px; color: var(--muted); }
-    .support-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-      gap: 28px;
-      align-items: start;
-    }
+
+    /* Footer */
     .footer {
-      padding: 32px 0;
-      font-size: 13px;
+      border-top: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.72);
+      padding: 20px 0;
+      font-size: 12.5px;
       color: var(--muted);
     }
     .footer-inner {
@@ -325,110 +352,259 @@ function buildPublicNetlifyHtml(params: {
       flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
-      gap: 12px;
+      gap: 10px 18px;
     }
-    @media (max-width: 720px) {
-      .nav { display: none; }
-      .hero { padding: 36px 0 44px; }
-      .result-panel { padding: 18px; }
+    .footer a {
+      color: var(--ink-2);
+      text-decoration: none;
+      font-weight: 500;
+    }
+    .footer a:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+
+    /* Compact verified share prompt toast */
+    .share-toast {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      z-index: 40;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 14px 16px;
+      max-width: 330px;
+      box-shadow: 0 22px 48px -18px rgba(15, 23, 42, 0.28);
+      display: none;
+      gap: 12px;
+      align-items: flex-start;
+    }
+    .share-toast.show { display: flex; }
+    .share-toast h4 { margin: 0 0 2px; font-family: "Plus Jakarta Sans", sans-serif; font-size: 14px; color: var(--ink); }
+    .share-toast p { margin: 0 0 10px; font-size: 12.5px; color: var(--muted); }
+    .toast-close {
+      background: transparent;
+      border: 0;
+      color: #94a3b8;
+      font-size: 18px;
+      line-height: 1;
+      cursor: pointer;
+      padding: 2px;
+      flex-shrink: 0;
+    }
+    .toast-close:hover { color: var(--ink); }
+
+    /* LinkedIn Share Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 60;
+      background: rgba(15, 23, 42, 0.52);
+      backdrop-filter: blur(4px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      width: 100%;
+      max-width: 520px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      padding: 24px;
+      box-shadow: 0 28px 70px -24px rgba(15, 23, 42, 0.4);
+      position: relative;
+    }
+    .modal-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .modal-title-wrap { display: flex; align-items: center; gap: 10px; }
+    .li-badge {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      background: var(--li);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+    .modal h3 {
+      margin: 0;
+      font-family: "Plus Jakarta Sans", sans-serif;
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+    .modal-sub { margin: 2px 0 0; font-size: 12.5px; color: var(--muted); }
+    .modal-close {
+      background: #f1f5f9;
+      border: 0;
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      cursor: pointer;
+      color: var(--ink-2);
+      font-size: 18px;
+      line-height: 1;
+    }
+    .modal-close:hover { background: #e2e8f0; color: var(--ink); }
+    .post-label {
+      display: block;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-2);
+      margin-bottom: 6px;
+    }
+    .post-box {
+      width: 100%;
+      min-height: 146px;
+      resize: vertical;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 12px;
+      font-family: "DM Sans", sans-serif;
+      font-size: 13.5px;
+      line-height: 1.5;
+      color: var(--ink);
+      background: #f8fafc;
+      outline: none;
+    }
+    .post-box:focus { border-color: var(--li); background: #fff; }
+    .modal-actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-top: 14px;
+    }
+    .modal-secondary-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid var(--line);
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    @media (max-width: 640px) {
+      .contact-link { display: none; }
+      main { padding: 34px 0 36px; }
+      .result-panel { padding: 16px; }
+      .modal-actions { grid-template-columns: 1fr; }
+      .share-toast { left: 16px; right: 16px; max-width: none; }
     }
     @media print {
       body * { visibility: hidden !important; }
       #cert-cv, #cert-cv * { visibility: visible !important; }
-      #cert-cv { position: fixed; inset: 0; margin: auto; max-width: 100%; max-height: 100%; }
+      #cert-cv { position: fixed; inset: 0; margin: auto; max-width: 100%; max-height: 100%; box-shadow: none !important; }
     }
   </style>
 </head>
 <body>
   <header class="topbar">
     <div class="container topbar-inner">
-      <a href="#verify" class="wordmark">${org}</a>
-      <nav class="nav">
-        <a href="#verify">Verify Credential</a>
-        <a href="#how-it-works">How Verification Works</a>
-        <a href="#employers">For Employers &amp; Colleges</a>
-      </nav>
-      <a href="#verify" class="nav-cta" id="focus-lookup">Verify ID</a>
+      <a href="#verify" class="brand-logo" aria-label="${org}">
+        <img src="${logoSrc}" alt="${org}" />
+      </a>
+      <div class="topbar-right">
+        <span class="safety-tag">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+          Tamper-proof registry
+        </span>
+        <a href="mailto:${contactEmail}" class="contact-link">${contactEmail}</a>
+      </div>
     </div>
   </header>
 
-  <main>
-    <section class="hero" id="verify">
-      <div class="container">
-        <p class="hero-kicker">Official Credential Verification Registry</p>
-        <h1>${headline}</h1>
-        <p class="hero-sub">
-          Confirm the authenticity of certificates issued under Megathil Endeavours training, Campus to Confidence workshops, and partner college cohorts.
-        </p>
-
+  <main id="verify">
+    <div class="container">
+      <section class="verify-shell">
+        <h1>Verify Certificate</h1>
         <div class="lookup-card">
           <form class="lookup-form" id="lookup-form">
-            <input id="q" type="text" placeholder="Enter Certificate ID (e.g. MGT-2026-0001-K7Q2M9) or scan QR" autocomplete="off" />
-            <button class="btn" type="submit">Verify Credential</button>
+            <input id="q" type="text" placeholder="Enter Certificate ID or scan QR" autocomplete="off" />
+            <button class="btn" type="submit">Verify</button>
             <button class="btn secondary" type="button" id="scan-btn" style="display:none;">Scan QR</button>
           </form>
-          <p class="lookup-hint">Enter the Certificate ID printed below the QR code, or open a verification link directly from a certificate QR scan.</p>
-          <div class="scanner-box" id="scanner-box">
-            <video id="scanner-video" autoplay playsinline></video>
-            <p id="scanner-status">Point your camera at the certificate QR code...</p>
-          </div>
         </div>
+        <div class="trust-row">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          <span>Cryptographically signed &amp; tamper-protected</span>
+          <span class="trust-dot">·</span>
+          <span>Live revocation check</span>
+        </div>
+        <div class="scanner-box" id="scanner-box">
+          <video id="scanner-video" autoplay playsinline></video>
+          <p id="scanner-status">Point your camera at the certificate QR code...</p>
+        </div>
+      </section>
 
-        <div id="result" class="result-wrap"></div>
-      </div>
-    </section>
-
-    <section class="section" id="how-it-works">
-      <div class="container">
-        <h2 class="section-title">How Megathil Verification Works</h2>
-        <p class="section-lead">Every issued certificate is verified directly against our institutional registry with cryptographic tamper protection.</p>
-        <div class="steps-grid">
-          <article class="step-item">
-            <div class="step-num">01</div>
-            <h3>Cryptographic Tamper Protection</h3>
-            <p>Each certificate ID is bound to a digital signature computed at issuance so altered student names, dates, or programs fail verification automatically.</p>
-          </article>
-          <article class="step-item">
-            <div class="step-num">02</div>
-            <h3>Instant QR &amp; ID Lookup</h3>
-            <p>Scan the clean QR code printed on any certificate or enter its unique Certificate ID above—free for students, HR teams, and academic registrars.</p>
-          </article>
-          <article class="step-item">
-            <div class="step-num">03</div>
-            <h3>Live Revocation Sync</h3>
-            <p>Credentials are checked against our live institutional register so any revoked or re-issued certificate reflects immediately.</p>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <section class="section section-alt" id="employers">
-      <div class="container support-grid">
-        <div>
-          <h2 class="section-title">For Employers, Colleges &amp; Registrars</h2>
-          <p class="section-lead" style="margin-bottom:0;">
-            A genuine Megathil credential displays the recipient’s name, academic department, program title, issuance date, and a reproducible digital copy matching the physical certificate.
-          </p>
-        </div>
-        <div class="step-item">
-          <h3 style="margin-bottom:8px;">Need Official Assistance?</h3>
-          <p style="margin-bottom:10px;">
-            If a scanned certificate shows an error or requires institutional re-verification, contact our credential desk with the Certificate ID:
-          </p>
-          <p style="font-family:'JetBrains Mono',monospace; font-size:13.5px; color:var(--navy-deep); font-weight:600;">
-            sit.megathil@gmail.com
-          </p>
-        </div>
-      </div>
-    </section>
+      <div id="result" class="result-wrap"></div>
+    </div>
   </main>
 
   <footer class="footer">
     <div class="container footer-inner">
-      <span>${footer}</span>
-      <span id="checked-at">Official Verification Registry</span>
+      <span>Protected by Ed25519 digital signatures · <span id="checked-at">Verified Registry</span></span>
+      <span>Support: <a href="mailto:${contactEmail}">${contactEmail}</a></span>
     </div>
   </footer>
+
+  <!-- Subtle corner prompt once certificate verifies -->
+  <div class="share-toast" id="share-toast" role="status">
+    <div style="flex:1;min-width:0;">
+      <h4>Share your achievement</h4>
+      <p>Post your verified credential on LinkedIn with pre-filled details.</p>
+      <button type="button" class="btn linkedin sm" id="toast-share-btn">Share on LinkedIn</button>
+    </div>
+    <button type="button" class="toast-close" id="toast-close" aria-label="Dismiss">&times;</button>
+  </div>
+
+  <!-- LinkedIn Share Pop-up Modal -->
+  <div class="modal-backdrop" id="li-modal" role="dialog" aria-modal="true" aria-labelledby="li-modal-title">
+    <div class="modal">
+      <div class="modal-head">
+        <div class="modal-title-wrap">
+          <div class="li-badge" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M19 3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14m-.5 15.5v-5.3a3.26 3.26 0 0 0-3.26-3.26c-.85 0-1.84.52-2.28 1.3v-1.11h-2.79v8.37h2.79v-4.93c0-.77.62-1.4 1.39-1.4a1.4 1.4 0 0 1 1.4 1.4v4.93h2.75M6.88 8.56a1.68 1.68 0 0 0 1.68-1.68c0-.93-.75-1.69-1.68-1.69a1.69 1.69 0 0 0-1.69 1.69c0 .93.76 1.68 1.69 1.68m1.39 9.94v-8.37H5.5v8.37h2.77z"/></svg>
+          </div>
+          <div>
+            <h3 id="li-modal-title">Share on LinkedIn</h3>
+            <p class="modal-sub">Pre-filled with your verified certificate details</p>
+          </div>
+        </div>
+        <button type="button" class="modal-close" id="li-close" aria-label="Close">&times;</button>
+      </div>
+
+      <label class="post-label" for="li-post-text">Pre-filled LinkedIn post</label>
+      <textarea id="li-post-text" class="post-box"></textarea>
+
+      <div class="modal-actions">
+        <a id="li-post-link" class="btn linkedin" href="https://www.linkedin.com/feed/" target="_blank" rel="noopener noreferrer">
+          Post on LinkedIn
+        </a>
+        <a id="li-profile-link" class="btn secondary" href="https://www.linkedin.com/profile/add" target="_blank" rel="noopener noreferrer">
+          Add to Profile
+        </a>
+      </div>
+
+      <div class="modal-secondary-row">
+        <span id="li-copy-status">Caption copies automatically when you post</span>
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="btn secondary sm" id="li-copy-btn">Copy Text</button>
+          <button type="button" class="btn secondary sm" id="li-dl-pdf" style="display:none;">Download PDF</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <script src="./vendor/nacl-fast.min.js"></script>
   <script src="./vendor/jspdf.umd.min.js"></script>
@@ -440,6 +616,7 @@ function buildPublicNetlifyHtml(params: {
       var REV_SET = null;
       var IMGS = {};
       var stream = null;
+      var activeShareCtx = null;
       function $(s) { return document.querySelector(s); }
       function b64uToBytes(str) {
         var p = str.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((str.length + 3) % 4);
@@ -644,11 +821,115 @@ function buildPublicNetlifyHtml(params: {
         var d = document.createElement('div'); d.textContent = String(s == null ? '' : s); return d.innerHTML;
       }
 
+      function parseIssueDate(raw) {
+        var s = String(raw || '').trim();
+        var m1 = s.match(/^(\\d{1,2})[./-](\\d{1,2})[./-](\\d{4})$/);
+        if (m1) return { year: m1[3], month: String(Number(m1[2])) };
+        var m2 = s.match(/^(\\d{4})[./-](\\d{1,2})[./-](\\d{1,2})$/);
+        if (m2) return { year: m2[1], month: String(Number(m2[2])) };
+        var y = s.match(/(\\d{4})/);
+        return { year: y ? y[1] : String(new Date().getFullYear()), month: String(new Date().getMonth() + 1) };
+      }
+      function buildLinkedInPost(row, cid, qrUrl) {
+        var prog = (row && (row['Program'] || row['Course'] || row['Event'])) || 'this program';
+        var dept = (row && row['Department']) || '';
+        var org = CFG.orgName || 'Megathil';
+        var lines = [
+          'Excited to share that I have earned a verified certificate for ' + prog + (dept ? ' (' + dept + ')' : '') + ' from ' + org + '!',
+          '',
+          'Certificate ID: ' + (cid || ''),
+          'Verify credential: ' + (qrUrl || location.href),
+          '',
+          '#Megathil #VerifiedCertificate #Achievement #CareerGrowth'
+        ];
+        return lines.join('\\n');
+      }
+      function buildLinkedInProfileUrl(row, cid, qrUrl) {
+        var prog = (row && (row['Program'] || row['Course'] || row['Event'])) || 'Verified Certificate';
+        var iss = parseIssueDate(row && row['Issued Date']);
+        var params = new URLSearchParams({
+          startTask: 'CERTIFICATION_NAME',
+          name: prog,
+          organizationName: CFG.orgName || 'Megathil',
+          issueYear: iss.year,
+          issueMonth: iss.month,
+          certUrl: qrUrl || location.href,
+          certId: cid || ''
+        });
+        return 'https://www.linkedin.com/profile/add?' + params.toString();
+      }
+      function syncLinkedInPostLink() {
+        var ta = $('#li-post-text');
+        var lnk = $('#li-post-link');
+        if (!ta || !lnk) return;
+        lnk.href = 'https://www.linkedin.com/feed/?shareActive=true&text=' + encodeURIComponent(ta.value);
+      }
+      function hideShareToast() {
+        var t = $('#share-toast');
+        if (t) t.classList.remove('show');
+      }
+      function openLinkedInModal(ctx) {
+        if (!ctx) return;
+        activeShareCtx = ctx;
+        hideShareToast();
+        var ta = $('#li-post-text');
+        ta.value = buildLinkedInPost(ctx.row, ctx.cid, ctx.qrUrl);
+        syncLinkedInPostLink();
+        var prof = $('#li-profile-link');
+        prof.href = buildLinkedInProfileUrl(ctx.row, ctx.cid, ctx.qrUrl);
+        var dlBtn = $('#li-dl-pdf');
+        if (ctx.downloadPdf && CFG.allowDownloads) {
+          dlBtn.style.display = 'inline-flex';
+          dlBtn.onclick = function () { ctx.downloadPdf(); };
+        } else {
+          dlBtn.style.display = 'none';
+        }
+        $('#li-copy-status').textContent = 'Caption copies automatically when you post';
+        $('#li-modal').classList.add('open');
+      }
+      function closeLinkedInModal() {
+        $('#li-modal').classList.remove('open');
+      }
+      (function wireShareModal() {
+        var closeBtn = $('#li-close');
+        var modal = $('#li-modal');
+        var ta = $('#li-post-text');
+        var copyBtn = $('#li-copy-btn');
+        var postLink = $('#li-post-link');
+        var toastShare = $('#toast-share-btn');
+        var toastClose = $('#toast-close');
+        if (closeBtn) closeBtn.onclick = closeLinkedInModal;
+        if (modal) modal.onclick = function (e) { if (e.target === modal) closeLinkedInModal(); };
+        document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeLinkedInModal(); });
+        if (ta) ta.oninput = syncLinkedInPostLink;
+        if (copyBtn) copyBtn.onclick = function () {
+          if (navigator.clipboard && ta) {
+            navigator.clipboard.writeText(ta.value).catch(function () {});
+          }
+          $('#li-copy-status').textContent = 'Copied to clipboard — ready to paste!';
+          copyBtn.textContent = 'Copied!';
+          setTimeout(function () { copyBtn.textContent = 'Copy Text'; }, 1800);
+        };
+        if (postLink) postLink.onclick = function () {
+          syncLinkedInPostLink();
+          if (navigator.clipboard && ta) {
+            navigator.clipboard.writeText(ta.value).catch(function () {});
+          }
+          $('#li-copy-status').textContent = 'Opening LinkedIn with your post pre-filled...';
+        };
+        if (toastShare) toastShare.onclick = function () { if (activeShareCtx) openLinkedInModal(activeShareCtx); };
+        if (toastClose) toastClose.onclick = hideShareToast;
+      })();
+
       async function showResult(ok, title, desc, metaRows, tpl, certRow, qrUrl, cid) {
+        hideShareToast();
         var box = $('#result'); box.innerHTML = '';
         var panel = document.createElement('div'); panel.className = 'result-panel';
         var st = document.createElement('div'); st.className = 'status-banner ' + (ok ? 'ok' : 'bad');
-        st.innerHTML = '<div><h2>' + escapeText(title) + '</h2><p>' + escapeText(desc) + '</p></div>';
+        var iconSvg = ok
+          ? '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>'
+          : '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>';
+        st.innerHTML = '<div class="status-left"><div class="status-icon">' + iconSvg + '</div><div><h2>' + escapeText(title) + '</h2><p>' + escapeText(desc) + '</p></div></div>';
         panel.appendChild(st);
         if (metaRows && metaRows.length) {
           var dl = document.createElement('dl'); dl.className = 'facts';
@@ -664,39 +945,69 @@ function buildPublicNetlifyHtml(params: {
           var cv = document.createElement('canvas'); cv.id = 'cert-cv';
           cw.appendChild(cv); panel.appendChild(cw);
           await renderCert(cv, tpl, certRow, qrUrl);
+
+          var doDownloadPdf = function () {
+            var J = window.jspdf.jsPDF;
+            var pdf = new J({ orientation: tpl.mmW >= tpl.mmH ? 'l' : 'p', unit: 'mm', format: [tpl.mmW, tpl.mmH] });
+            pdf.addImage(cv.toDataURL('image/jpeg', 0.94), 'JPEG', 0, 0, tpl.mmW, tpl.mmH);
+            pdf.save((cid || 'certificate') + '.pdf');
+          };
+
+          activeShareCtx = { row: certRow, cid: cid, qrUrl: qrUrl, downloadPdf: doDownloadPdf };
+
+          var bar = document.createElement('div'); bar.className = 'action-bar';
+          var acts = document.createElement('div'); acts.className = 'action-buttons';
+
+          var bLi = document.createElement('button');
+          bLi.type = 'button';
+          bLi.className = 'btn linkedin';
+          bLi.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M19 3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14m-.5 15.5v-5.3a3.26 3.26 0 0 0-3.26-3.26c-.85 0-1.84.52-2.28 1.3v-1.11h-2.79v8.37h2.79v-4.93c0-.77.62-1.4 1.39-1.4a1.4 1.4 0 0 1 1.4 1.4v4.93h2.75M6.88 8.56a1.68 1.68 0 0 0 1.68-1.68c0-.93-.75-1.69-1.68-1.69a1.69 1.69 0 0 0-1.69 1.69c0 .93.76 1.68 1.69 1.68m1.39 9.94v-8.37H5.5v8.37h2.77z"/></svg> Share on LinkedIn';
+          bLi.onclick = function () { openLinkedInModal(activeShareCtx); };
+          acts.appendChild(bLi);
+
           if (CFG.allowDownloads) {
-            var bar = document.createElement('div'); bar.className = 'action-bar';
-            var acts = document.createElement('div'); acts.className = 'action-buttons';
-            var bPdf = document.createElement('button'); bPdf.className = 'btn'; bPdf.textContent = 'Download Official PDF';
+            var bPdf = document.createElement('button'); bPdf.type = 'button'; bPdf.className = 'btn'; bPdf.textContent = 'Download PDF';
             bPdf.onclick = function () {
-              var J = window.jspdf.jsPDF;
-              var pdf = new J({ orientation: tpl.mmW >= tpl.mmH ? 'l' : 'p', unit: 'mm', format: [tpl.mmW, tpl.mmH] });
-              pdf.addImage(cv.toDataURL('image/jpeg', 0.94), 'JPEG', 0, 0, tpl.mmW, tpl.mmH);
-              pdf.save((cid || 'certificate') + '.pdf');
+              doDownloadPdf();
+              setTimeout(function () { openLinkedInModal(activeShareCtx); }, 350);
             };
-            var bPng = document.createElement('button'); bPng.className = 'btn secondary'; bPng.textContent = 'Download PNG';
-            bPng.onclick = function () { var a = document.createElement('a'); a.href = cv.toDataURL('image/png'); a.download = (cid || 'certificate') + '.png'; a.click(); };
-            var bPrint = document.createElement('button'); bPrint.className = 'btn secondary'; bPrint.textContent = 'Print';
+            var bPng = document.createElement('button'); bPng.type = 'button'; bPng.className = 'btn secondary'; bPng.textContent = 'Download PNG';
+            bPng.onclick = function () {
+              var a = document.createElement('a'); a.href = cv.toDataURL('image/png'); a.download = (cid || 'certificate') + '.png'; a.click();
+              setTimeout(function () { openLinkedInModal(activeShareCtx); }, 350);
+            };
+            var bPrint = document.createElement('button'); bPrint.type = 'button'; bPrint.className = 'btn secondary'; bPrint.textContent = 'Print';
             bPrint.onclick = function () { window.print(); };
-            var bCopy = document.createElement('button'); bCopy.className = 'btn secondary'; bCopy.textContent = 'Copy Verify Link';
-            bCopy.onclick = function () {
-              if (navigator.clipboard) navigator.clipboard.writeText(qrUrl || location.href);
-              bCopy.textContent = 'Copied Link';
-              setTimeout(function () { bCopy.textContent = 'Copy Verify Link'; }, 1600);
-            };
-            acts.appendChild(bPdf); acts.appendChild(bPng); acts.appendChild(bPrint); acts.appendChild(bCopy);
-            var ts = document.createElement('span'); ts.className = 'timestamp';
-            ts.textContent = 'Verified ' + new Date().toLocaleString();
-            bar.appendChild(acts); bar.appendChild(ts);
-            panel.appendChild(bar);
+            acts.appendChild(bPdf); acts.appendChild(bPng); acts.appendChild(bPrint);
           }
+
+          var bCopy = document.createElement('button'); bCopy.type = 'button'; bCopy.className = 'btn secondary'; bCopy.textContent = 'Copy Link';
+          bCopy.onclick = function () {
+            if (navigator.clipboard) navigator.clipboard.writeText(qrUrl || location.href);
+            bCopy.textContent = 'Copied!';
+            setTimeout(function () { bCopy.textContent = 'Copy Link'; }, 1600);
+          };
+          acts.appendChild(bCopy);
+
+          var ts = document.createElement('span'); ts.className = 'timestamp';
+          ts.textContent = 'Verified ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          bar.appendChild(acts); bar.appendChild(ts);
+          panel.appendChild(bar);
+
+          setTimeout(function () {
+            if (activeShareCtx && activeShareCtx.cid === cid && !$('#li-modal').classList.contains('open')) {
+              $('#share-toast').classList.add('show');
+            }
+          }, 700);
         }
         box.appendChild(panel);
-        $('#checked-at').textContent = 'Last checked ' + new Date().toLocaleString();
+        $('#checked-at').textContent = 'Last checked ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       }
 
       async function runVerify(rawInput) {
         var inp = String(rawInput || '').trim(); if (!inp) return;
+        $('#result').innerHTML = '<div class="loading-card">Verifying credential...</div>';
+        hideShareToast();
         var tokenMatch = inp.match(/#p=([A-Za-z0-9\\-_]+\\.[A-Za-z0-9\\-_]+)/) || inp.match(/([A-Za-z0-9\\-_]{16,}\\.[A-Za-z0-9\\-_]{40,})/);
         var templates = await loadTemplates();
         if (tokenMatch) {
@@ -756,7 +1067,7 @@ function buildPublicNetlifyHtml(params: {
       }
 
       $('#lookup-form').onsubmit = function (e) { e.preventDefault(); runVerify($('#q').value); };
-      $('#focus-lookup').onclick = function () { setTimeout(function () { $('#q').focus(); }, 100); };
+      var fl = $('#focus-lookup'); if (fl) fl.onclick = function () { setTimeout(function () { $('#q').focus(); }, 100); };
 
       if ('BarcodeDetector' in window && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
         var scanBtn = $('#scan-btn');
@@ -826,11 +1137,29 @@ export async function buildNetlifyZipBlob(params: {
   const { site, publicKeyB64, templates, records } = params;
   const zip = new JSZip();
 
+  let logoDataUrl = '';
+  try {
+    const res = await fetch('/assets/cert/megathil.png');
+    if (res.ok) {
+      const blob = await res.blob();
+      zip.file('assets/megathil.png', blob);
+      logoDataUrl = await new Promise<string>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => resolve('');
+        reader.readAsDataURL(blob);
+      });
+    }
+  } catch {
+    // Fallback keeps ./assets/megathil.png path
+  }
+
   zip.file(
     'index.html',
     buildPublicNetlifyHtml({
       ...site,
       publicKeyB64,
+      logoDataUrl,
     })
   );
   zip.file('vendor/nacl-fast.min.js', naclFastRaw);
