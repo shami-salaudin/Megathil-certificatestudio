@@ -1,53 +1,91 @@
-export type ElementType = 'text' | 'rect' | 'line' | 'ornament' | 'qr' | 'image';
+export type ElementType = 'text' | 'image' | 'shape' | 'line' | 'qr';
 
-export type OrnamentKind = 'corners' | 'seal' | 'divider';
+export interface CertBorder {
+  style: 'none' | 'single' | 'double';
+  color: string;
+  w: number;
+  inset: number;
+  gap: number;
+}
+
+export interface CertShadow {
+  blur: number;
+  color?: string;
+  ox?: number;
+  oy?: number;
+}
 
 export interface CertElement {
   id: string;
   type: ElementType;
-  label: string;
-  x: number;
-  y: number;
+  label?: string;
+  x: number; // Center X coordinate in template space (W=2000)
+  y: number; // Center Y when va==='middle' or non-text; top Y when va==='top'
   w: number;
-  h: number;
+  h?: number;
+  opacity?: number;
+  rot?: number;
   hidden?: boolean;
   locked?: boolean;
-  opacity?: number;
-  // Text properties
+  // Text
   text?: string;
-  font?: string;
   size?: number;
-  color?: string;
-  align?: 'left' | 'center' | 'right';
-  bold?: boolean;
+  font?: string;
+  weight?: string;
   italic?: boolean;
   underline?: boolean;
-  lineHeight?: number;
-  letterSpacing?: number;
-  // Shape / border properties
-  fill?: string;
-  stroke?: string;
-  strokeWidth?: number;
-  radius?: number;
-  // Ornament properties
-  ornament?: OrnamentKind;
-  // Image properties (data URL)
+  upper?: boolean;
+  color?: string;
+  align?: 'left' | 'center' | 'right' | 'justify';
+  lh?: number;
+  ls?: number;
+  wrap?: boolean;
+  va?: 'top' | 'middle';
+  shadow?: CertShadow;
+  // Image
   src?: string;
-  // QR properties
-  qrDark?: string;
-  qrLight?: string;
+  fit?: 'contain' | 'cover' | 'stretch';
+  flip?: boolean;
+  tint?: string;
+  radius?: number;
+  bw?: number;
+  bc?: string;
+  // Shape
+  kind?: 'rect' | 'ellipse';
+  fill?: string;
+  fill2?: string;
+  grad?: boolean;
+  gradAngle?: number;
+  fillOn?: boolean;
+  sw?: number;
+  stroke?: string;
+  // Line
+  th?: number;
+  dash?: 'solid' | 'dashed' | 'dotted';
+  // QR
+  qbg?: string;
+  qstyle?: 'square' | 'round';
 }
 
 export interface CertTemplate {
   id: string;
+  v: number;
   name: string;
-  description: string;
+  desc?: string;
+  W: number;
+  H: number;
   mmW: number;
   mmH: number;
-  pxW: number;
-  pxH: number;
-  bg: string;
-  elements: CertElement[];
+  bgColor: string;
+  bg: string | null;
+  bg2?: string;
+  bgAngle?: number;
+  bgOp?: number;
+  border: CertBorder;
+  els: CertElement[];
+  assets: Record<string, string>;
+  fonts?: { name: string; data: string }[];
+  n: number;
 }
 
 export type StudentRow = Record<string, string>;
@@ -68,50 +106,99 @@ export interface SignedCertificate {
   publicFields: Record<string, string>;
   templateId: string;
   issuedAt: string;
-  keyId: string;
   token: string;
   verifyUrl: string;
-  signatureB64: string;
   status: 'valid' | 'revoked';
 }
 
-export interface EncryptedSecret {
-  saltB64: string;
-  ivB64: string;
-  cipherB64: string;
-}
+export type UserRole = 'admin' | 'manager';
 
-export interface SigningKeyBundle {
-  keyId: string;
-  issuerName: string;
-  publicKeyB64: string;
-  secretKeyB64: string | null;
-  encryptedSecret?: EncryptedSecret;
+export interface AuthUser {
+  id: string;
+  name: string;
+  email: string;
+  role: UserRole;
+  status: 'active' | 'pending' | 'disabled';
   createdAt: string;
 }
 
-export interface SiteConfig {
-  orgName: string;
-  baseUrl: string;
-  sheetApiUrl: string;
-  adminKey: string;
-  allowedPublicFields: string[];
-  allowDownloads: boolean;
-  headline: string;
-  footer: string;
+export interface BatchSummary {
+  id: string;
+  title: string;
+  templateId: string;
+  templateName: string;
+  createdByName: string;
+  createdByEmail: string;
+  createdAt: string;
+  count: number;
+  syncedToSheet: boolean;
+  syncedAt?: string;
+  records: SignedCertificate[];
 }
 
-export type VerifyStatus = 'valid' | 'revoked' | 'tampered' | 'invalid_format' | 'wrong_key';
+export interface LmsApiKeyInfo {
+  id: string;
+  label: string;
+  prefix: string;
+  createdAt: string;
+  lastUsedAt?: string;
+}
+
+export interface AdminConfigView {
+  orgName: string;
+  baseUrl: string;
+  headline: string;
+  footer: string;
+  allowedPublicFields: string[];
+  allowDownloads: boolean;
+  sheetUrlConfigured: boolean;
+  sheetApiUrlMask: string;
+  netlifyConfigured: boolean;
+  netlifySiteIdMask: string;
+  keyId: string;
+  publicKeyB64: string;
+  keyCreatedAt: string;
+  webhookUrl: string;
+}
+
+export type QrMode = 'short' | 'embedded';
+
+export interface SheetTabInfo {
+  name: string;
+  rows: number;
+}
+
+export interface SheetColumnMapping {
+  studentName: string;
+  department: string;
+  year: string;
+  program: string;
+  certificateId: string;
+  issuedDate: string;
+  status: string;
+}
+
+export interface SheetRowItem {
+  _rowNumber?: number;
+  _dirty?: boolean;
+  [col: string]: string | number | boolean | undefined;
+}
+
+export interface SheetDataPayload {
+  tab: string;
+  tabs: SheetTabInfo[];
+  headers: string[];
+  rows: SheetRowItem[];
+}
 
 export interface VerificationResult {
   valid: boolean;
-  status: VerifyStatus;
+  status: 'valid' | 'revoked' | 'tampered' | 'invalid_format' | 'wrong_key' | 'not_found';
   headline: string;
   detail: string;
   payload?: SignedPayload;
-  keyMatched?: boolean;
-  revocationCheckedVia?: 'sheet' | 'static' | 'local';
   checkedAt: string;
 }
 
-export type WorkspaceTab = 'studio' | 'batch' | 'verify' | 'deploy';
+export type WorkspaceTab = 'studio' | 'batch' | 'verify' | 'admin';
+

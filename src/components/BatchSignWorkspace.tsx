@@ -1,78 +1,61 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
-  AlertTriangle,
   CheckCircle2,
+  CloudUpload,
   Download,
   FileSpreadsheet,
-  KeyRound,
-  Lock,
-  RefreshCw,
   ShieldCheck,
-  Unlock,
-  Upload,
+  Sparkles,
 } from 'lucide-react';
-import {
-  decryptSecretKey,
-  encryptSecretKey,
-  generateCertificateId,
-  generateEd25519Bundle,
-  isSensitiveColumnName,
-  signCertificateRecord,
-} from '../lib/crypto';
+import { SAMPLE_COHORT } from '../lib/megathilTemplates';
 import { exportBatchIndividualPdfZip, exportCombinedPrintPdf } from '../lib/renderer';
-import { SAMPLE_COHORT } from '../lib/templates';
 import type {
+  AuthUser,
+  BatchSummary,
   CertTemplate,
+  QrMode,
   SignedCertificate,
-  SigningKeyBundle,
-  SiteConfig,
   StudentRow,
 } from '../types/cert';
 
 interface BatchSignWorkspaceProps {
-  keyBundle: SigningKeyBundle;
-  onChangeKeyBundle: (kb: SigningKeyBundle) => void;
+  user: AuthUser;
+  authToken: string;
+  activeTemplate: CertTemplate;
   rawRows: StudentRow[];
   onChangeRawRows: (rows: StudentRow[]) => void;
-  signedRecords: SignedCertificate[];
-  onChangeSignedRecords: (recs: SignedCertificate[]) => void;
-  activeTemplate: CertTemplate;
-  siteConfig: SiteConfig;
-  onChangeSiteConfig: (cfg: SiteConfig) => void;
-  onInspectInVerify: (rec: SignedCertificate) => void;
+  batches: BatchSummary[];
+  activeBatch: BatchSummary | null;
+  onBatchCreated: (batch: BatchSummary, msg?: string) => void;
+  onSelectBatch: (batch: BatchSummary) => void;
+  onInspectInVerify?: (rec: SignedCertificate) => void;
 }
 
 export const BatchSignWorkspace: React.FC<BatchSignWorkspaceProps> = ({
-  keyBundle,
-  onChangeKeyBundle,
+  user,
+  authToken,
+  activeTemplate,
   rawRows,
   onChangeRawRows,
-  signedRecords,
-  onChangeSignedRecords,
-  activeTemplate,
-  siteConfig,
-  onChangeSiteConfig,
+  batches,
+  activeBatch,
+  onBatchCreated,
+  onSelectBatch,
   onInspectInVerify,
 }) => {
+  const [title, setTitle] = useState('Campus to Confidence — Dec 2026');
   const [idPrefix, setIdPrefix] = useState('MGT-2026');
   const [suffixLen, setSuffixLen] = useState(6);
-  const [issuedDate, setIssuedDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [passphrase, setPassphrase] = useState('');
-  const [keyStatusMsg, setKeyStatusMsg] = useState<string | null>(null);
+  const [issuedDate, setIssuedDate] = useState('12.12.2026');
+  const [qrMode, setQrMode] = useState<QrMode>('short');
+  const [autoSyncSheet, setAutoSyncSheet] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
   const [progressText, setProgressText] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
 
-  const allColumns = useMemo(() => {
-    const set = new Set<string>();
-    rawRows.forEach((r) => Object.keys(r).forEach((k) => set.add(k)));
-    return Array.from(set);
-  }, [rawRows]);
-
-  const sensitiveWarnings = useMemo(
-    () => siteConfig.allowedPublicFields.filter((c) => isSensitiveColumnName(c)),
-    [siteConfig.allowedPublicFields]
-  );
+  const records = activeBatch?.records || [];
 
   const handleSpreadsheetUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -89,147 +72,65 @@ export const BatchSignWorkspace: React.FC<BatchSignWorkspaceProps> = ({
       return out;
     });
     onChangeRawRows(normalized);
-
-    const cols = normalized.length ? Object.keys(normalized[0]) : [];
-    const safeDefaults = cols.filter((c) => c !== 'Certificate ID' && !isSensitiveColumnName(c));
-    if (safeDefaults.length) {
-      onChangeSiteConfig({ ...siteConfig, allowedPublicFields: safeDefaults });
-    }
+    setFeedback(`Loaded ${normalized.length} rows from ${file.name}.`);
     e.target.value = '';
   };
 
-  const loadSampleData = () => {
-    onChangeRawRows(SAMPLE_COHORT);
-    onChangeSiteConfig({
-      ...siteConfig,
-      allowedPublicFields: ['Student Name', 'Department', 'Year', 'Program'],
-    });
-  };
-
-  const togglePublicField = (col: string) => {
-    const exists = siteConfig.allowedPublicFields.includes(col);
-    const next = exists
-      ? siteConfig.allowedPublicFields.filter((c) => c !== col)
-      : [...siteConfig.allowedPublicFields, col];
-    onChangeSiteConfig({ ...siteConfig, allowedPublicFields: next });
-  };
-
-  const handleSignBatch = () => {
+  const handleGenerateBatch = async () => {
     if (!rawRows.length) return;
-    if (!keyBundle.secretKeyB64) {
-      setKeyStatusMsg('Private key is locked. Unlock it with your passphrase before signing.');
-      return;
-    }
-
-    const usedIds = new Set<string>();
-    const signed: SignedCertificate[] = rawRows.map((row, idx) => {
-      let cid = String(row['Certificate ID'] || '').trim();
-      if (!cid || usedIds.has(cid)) {
-        cid = generateCertificateId(idPrefix, idx, suffixLen);
-      }
-      usedIds.add(cid);
-      return signCertificateRecord({
-        row: {
-          ...row,
-          'Certificate ID': cid,
-          'Issued Date': row['Issued Date'] || issuedDate,
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/batches/sign', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
         },
-        templateId: activeTemplate.id,
-        issuedAt: row['Issued Date'] || issuedDate,
-        allowedPublicFields: siteConfig.allowedPublicFields,
-        keyBundle,
-        baseUrl: siteConfig.baseUrl,
+        body: JSON.stringify({
+          title,
+          templateId: activeTemplate.id,
+          templateName: activeTemplate.name,
+          template: activeTemplate,
+          idPrefix,
+          suffixLen,
+          issuedAt: issuedDate,
+          qrMode,
+          autoSync: autoSyncSheet,
+          rows: rawRows,
+        }),
       });
-    });
-
-    onChangeSignedRecords(signed);
-    setKeyStatusMsg(`Signed ${signed.length} certificates with Ed25519 key ${keyBundle.keyId}.`);
-  };
-
-  const handleLockKey = async () => {
-    if (!passphrase.trim() || !keyBundle.secretKeyB64) {
-      setKeyStatusMsg('Enter a passphrase first to encrypt and lock the private key.');
-      return;
-    }
-    try {
-      const enc = await encryptSecretKey(keyBundle.secretKeyB64, passphrase.trim());
-      onChangeKeyBundle({
-        ...keyBundle,
-        secretKeyB64: null,
-        encryptedSecret: enc,
-      });
-      setPassphrase('');
-      setKeyStatusMsg('Private key encrypted with AES-GCM and locked in memory.');
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not generate certificates.');
+      onBatchCreated(data.batch, data.sheetMessage);
+      setFeedback(
+        data.sheetMessage ||
+          `Generated ${data.batch.count} signed certificates ready for PDF & Excel download.`
+      );
     } catch (err) {
-      setKeyStatusMsg(err instanceof Error ? err.message : 'Failed to lock private key.');
+      setFeedback(err instanceof Error ? err.message : 'Generation failed.');
+    } finally {
+      setBusy(false);
     }
-  };
-
-  const handleUnlockKey = async () => {
-    if (!passphrase.trim() || !keyBundle.encryptedSecret) return;
-    try {
-      const sec = await decryptSecretKey(keyBundle.encryptedSecret, passphrase.trim());
-      onChangeKeyBundle({
-        ...keyBundle,
-        secretKeyB64: sec,
-      });
-      setPassphrase('');
-      setKeyStatusMsg('Private key unlocked for signing.');
-    } catch {
-      setKeyStatusMsg('Wrong passphrase. Could not decrypt signing key.');
-    }
-  };
-
-  const handleRotateKey = () => {
-    const fresh = generateEd25519Bundle(siteConfig.orgName || 'Megathil Endeavours');
-    onChangeKeyBundle(fresh);
-    setKeyStatusMsg(`Generated new Ed25519 keypair (${fresh.keyId}). Re-sign batches and export Netlify ZIP.`);
-  };
-
-  const downloadKeyBackup = () => {
-    const blob = new Blob([JSON.stringify(keyBundle, null, 2)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `megathil-ed25519-${keyBundle.keyId}.keybundle.json`;
-    a.click();
-  };
-
-  const importKeyBackup = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const parsed = JSON.parse(String(reader.result || '')) as SigningKeyBundle;
-        if (parsed && parsed.publicKeyB64 && parsed.keyId) {
-          onChangeKeyBundle(parsed);
-          setKeyStatusMsg(`Loaded signing key ${parsed.keyId}.`);
-        }
-      } catch {
-        setKeyStatusMsg('Invalid key bundle file.');
-      }
-    };
-    reader.readAsText(file);
-    e.target.value = '';
   };
 
   const handleDownloadIndividualZip = async () => {
-    if (!signedRecords.length) return;
-    setProgressText('Generating individual signed PDFs...');
-    const blob = await exportBatchIndividualPdfZip(activeTemplate, signedRecords, (done, total) => {
+    if (!records.length) return;
+    setProgressText('Building individual PDFs ZIP...');
+    const blob = await exportBatchIndividualPdfZip(activeTemplate, records, (done, total) => {
       setProgressText(`Rendering PDF ${done} / ${total}...`);
     });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `${idPrefix}-certificates-pdfs.zip`;
+    a.download = `${idPrefix}-individual-pdfs.zip`;
     a.click();
     setProgressText(null);
   };
 
   const handleDownloadCombinedPdf = async () => {
-    if (!signedRecords.length) return;
+    if (!records.length) return;
     setProgressText('Building combined print PDF...');
-    const blob = await exportCombinedPrintPdf(activeTemplate, signedRecords, (done, total) => {
+    const blob = await exportCombinedPrintPdf(activeTemplate, records, (done, total) => {
       setProgressText(`Appending page ${done} / ${total}...`);
     });
     const a = document.createElement('a');
@@ -240,144 +141,46 @@ export const BatchSignWorkspace: React.FC<BatchSignWorkspaceProps> = ({
   };
 
   const handleDownloadExcelRegister = () => {
-    if (!signedRecords.length) return;
-    const rows = signedRecords.map((r) => ({
+    if (!records.length) return;
+    const rows = records.map((r) => ({
       'Certificate ID': r.id,
       ...r.publicFields,
       Status: r.status,
-      'Issued At': r.issuedAt,
-      'Ed25519 Key ID': r.keyId,
+      'Issued Date': r.issuedAt,
       'Verification URL': r.verifyUrl,
     }));
     const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Signed Register');
-    XLSX.writeFile(wb, `${idPrefix}-signed-register.xlsx`);
+    XLSX.utils.book_append_sheet(wb, ws, 'Certificate Register');
+    XLSX.writeFile(wb, `${idPrefix}-register.xlsx`);
   };
 
-  const toggleStatus = (id: string) => {
-    onChangeSignedRecords(
-      signedRecords.map((r) =>
-        r.id === id ? { ...r, status: r.status === 'valid' ? 'revoked' : 'valid' } : r
-      )
-    );
-  };
-
-  const filteredRecords = useMemo(() => {
+  const filtered = records.filter((r) => {
     const q = searchTerm.trim().toLowerCase();
-    if (!q) return signedRecords;
-    return signedRecords.filter(
-      (r) =>
-        r.id.toLowerCase().includes(q) ||
-        Object.values(r.publicFields).some((v) => v.toLowerCase().includes(q))
+    if (!q) return true;
+    return (
+      r.id.toLowerCase().includes(q) ||
+      Object.values(r.publicFields).some((v) => v.toLowerCase().includes(q))
     );
-  }, [signedRecords, searchTerm]);
+  });
 
   return (
     <div className="space-y-6">
-      {/* Top 2-column control area: Ed25519 Key Vault + Cohort & Security Rules */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-stretch">
-        {/* Ed25519 Signing Key Vault */}
+        {/* Upload & Batch Configuration (Zero crypto keys exposed to Managers!) */}
         <section className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between space-y-4">
-          <div className="space-y-3">
+          <div className="space-y-4">
             <div className="flex items-start justify-between gap-4">
               <div>
                 <h2 className="text-base font-semibold text-slate-900">
-                  Ed25519 Cryptographic Signing Key
+                  1. Upload Roster &amp; Generate Batch
                 </h2>
                 <p className="text-xs text-slate-600 mt-0.5">
-                  Signs every QR payload locally so verification runs in &lt;5ms without querying a server.
-                </p>
-              </div>
-              <span className="font-mono text-xs text-slate-700 whitespace-nowrap shrink-0">
-                Key {keyBundle.keyId} · {keyBundle.secretKeyB64 ? 'Unlocked' : 'Locked'}
-              </span>
-            </div>
-
-            <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs space-y-1.5">
-              <div className="flex items-center justify-between text-slate-500">
-                <span>Public Key (embedded in Netlify)</span>
-                <span className="tabular-nums">Created {keyBundle.createdAt}</span>
-              </div>
-              <div className="font-mono text-[11px] text-slate-800 break-all select-all">
-                {keyBundle.publicKeyB64}
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                type="password"
-                value={passphrase}
-                onChange={(e) => setPassphrase(e.target.value)}
-                placeholder={
-                  keyBundle.secretKeyB64
-                    ? 'Set passphrase to lock private key...'
-                    : 'Enter passphrase to unlock signing...'
-                }
-                className="flex-1 min-w-[200px] px-3 py-2 border border-slate-200 rounded-lg text-xs"
-              />
-              {keyBundle.secretKeyB64 ? (
-                <button
-                  type="button"
-                  onClick={handleLockKey}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
-                >
-                  <Lock className="w-3.5 h-3.5" />
-                  Lock Key
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleUnlockKey}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700 whitespace-nowrap shrink-0"
-                >
-                  <Unlock className="w-3.5 h-3.5" />
-                  Unlock Key
-                </button>
-              )}
-            </div>
-            {keyStatusMsg && <p className="text-xs text-slate-600">{keyStatusMsg}</p>}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-200">
-            <button
-              type="button"
-              onClick={downloadKeyBackup}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Backup Key Bundle
-            </button>
-            <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer">
-              <Upload className="w-3.5 h-3.5" />
-              Restore Key
-              <input type="file" accept=".json" className="hidden" onChange={importKeyBackup} />
-            </label>
-            <button
-              type="button"
-              onClick={handleRotateKey}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 ml-auto"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              Generate New Keypair
-            </button>
-          </div>
-        </section>
-
-        {/* Cohort Import, Anti-Guessing IDs & Public Field Filter */}
-        <section className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between space-y-4">
-          <div className="space-y-3">
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <h2 className="text-base font-semibold text-slate-900">
-                  Spreadsheet Import &amp; Privacy Filter
-                </h2>
-                <p className="text-xs text-slate-600 mt-0.5">
-                  Import .xlsx or .csv rosters and choose only non-private fields to sign into the QR.
+                  Import your Excel/CSV list. Cryptographic signing happens automatically on the server.
                 </p>
               </div>
               <span className="text-xs font-medium text-slate-600 tabular-nums whitespace-nowrap shrink-0">
-                {rawRows.length} loaded rows
+                {rawRows.length} rows ready
               </span>
             </div>
 
@@ -394,164 +197,210 @@ export const BatchSignWorkspace: React.FC<BatchSignWorkspaceProps> = ({
               </label>
               <button
                 type="button"
-                onClick={loadSampleData}
+                onClick={() => onChangeRawRows(SAMPLE_COHORT)}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50"
               >
-                Load Sample Cohort (6 Students)
+                Load Sample 6 Students
               </button>
             </div>
 
-            <div className="grid grid-cols-3 gap-2.5 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <label className="space-y-1 sm:col-span-2">
+                <span className="text-slate-600 font-medium">Batch Name</span>
+                <input
+                  type="text"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+                />
+              </label>
               <label className="space-y-1">
                 <span className="text-slate-600 font-medium">ID Prefix</span>
                 <input
                   type="text"
                   value={idPrefix}
                   onChange={(e) => setIdPrefix(e.target.value)}
-                  className="w-full px-2.5 py-1.5 border border-slate-200 rounded-md font-mono"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono"
                 />
               </label>
               <label className="space-y-1">
-                <span className="text-slate-600 font-medium">Anti-Guess Suffix</span>
+                <span className="text-slate-600 font-medium">Anti-Guess Random Code</span>
                 <select
                   value={suffixLen}
                   onChange={(e) => setSuffixLen(Number(e.target.value))}
-                  className="w-full px-2 py-1.5 border border-slate-200 rounded-md bg-white"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
                 >
-                  <option value={6}>6 random chars (Recommended)</option>
-                  <option value={8}>8 random chars</option>
-                  <option value={4}>4 random chars</option>
+                  <option value={6}>6 chars (Recommended)</option>
+                  <option value={8}>8 chars</option>
+                  <option value={4}>4 chars</option>
                   <option value={0}>Sequential only</option>
                 </select>
               </label>
               <label className="space-y-1">
                 <span className="text-slate-600 font-medium">Issued Date</span>
                 <input
-                  type="date"
+                  type="text"
                   value={issuedDate}
                   onChange={(e) => setIssuedDate(e.target.value)}
-                  className="w-full px-2 py-1.5 border border-slate-200 rounded-md font-mono tabular-nums"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono"
                 />
               </label>
+              <label className="space-y-1">
+                <span className="text-slate-600 font-medium">QR Scan Density</span>
+                <select
+                  value={qrMode}
+                  onChange={(e) => setQrMode(e.target.value as QrMode)}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+                >
+                  <option value="short">Clean Large Squares (?id= Short URL)</option>
+                  <option value="embedded">Embedded Payload (#p= Dense Offline)</option>
+                </select>
+              </label>
+              <div className="sm:col-span-2 text-slate-600">
+                Template: <strong className="ml-1 text-slate-900">{activeTemplate.name}</strong>
+              </div>
             </div>
 
-            {allColumns.length > 0 && (
-              <div className="space-y-1.5">
-                <span className="text-xs font-medium text-slate-600 block">
-                  Public fields included in signed QR &amp; review sheet:
-                </span>
-                <div className="flex flex-wrap gap-1.5">
-                  {allColumns
-                    .filter((c) => c !== 'Certificate ID')
-                    .map((col) => {
-                      const active = siteConfig.allowedPublicFields.includes(col);
-                      const risky = isSensitiveColumnName(col);
-                      return (
-                        <button
-                          key={col}
-                          type="button"
-                          onClick={() => togglePublicField(col)}
-                          className={`px-2.5 py-1 rounded-md border text-xs transition-colors ${
-                            active
-                              ? risky
-                                ? 'bg-amber-50 border-amber-300 text-amber-900 font-medium'
-                                : 'bg-indigo-50 border-indigo-200 text-indigo-900 font-medium'
-                              : 'bg-white border-slate-200 text-slate-500'
-                          }`}
-                        >
-                          {col}
-                        </button>
-                      );
-                    })}
-                </div>
-                {sensitiveWarnings.length > 0 && (
-                  <p className="text-xs text-amber-700 flex items-center gap-1.5 pt-1">
-                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                    Sensitive columns selected ({sensitiveWarnings.join(', ')}). Consider unchecking before publishing.
-                  </p>
-                )}
-              </div>
-            )}
+            <label className="flex items-center gap-2 text-xs text-slate-700">
+              <input
+                type="checkbox"
+                checked={autoSyncSheet}
+                onChange={(e) => setAutoSyncSheet(e.target.checked)}
+                className="rounded border-slate-300 text-indigo-600"
+              />
+              <CloudUpload className="w-3.5 h-3.5 text-slate-500" />
+              Automatically upload batch &amp; template to Google Sheet (for live verification)
+            </label>
           </div>
 
           <div className="pt-3 border-t border-slate-200 flex items-center justify-between gap-3">
             <span className="text-xs text-slate-500">
-              Template: <strong className="text-slate-800">{activeTemplate.name}</strong>
+              {user.role === 'manager'
+                ? 'Manager access: signs certificates & auto-uploads new batches to Google Sheet without exposing secret keys.'
+                : 'Admin access: signs & auto-syncs directly to Google Sheet (overwrite protection active).'}
             </span>
             <button
               type="button"
-              onClick={handleSignBatch}
-              disabled={!rawRows.length || !keyBundle.secretKeyB64}
+              onClick={handleGenerateBatch}
+              disabled={busy || !rawRows.length}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 disabled:opacity-50 whitespace-nowrap shrink-0"
             >
-              <KeyRound className="w-3.5 h-3.5" />
-              Sign Batch with Ed25519 ({rawRows.length})
+              <Sparkles className="w-3.5 h-3.5" />
+              {busy ? 'Generating...' : `Generate Certificates (${rawRows.length})`}
             </button>
+          </div>
+        </section>
+
+        {/* Download Ready Outputs & Recent Batches */}
+        <section className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between space-y-4">
+          <div className="space-y-4">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                2. Download Ready Deliverables
+              </h2>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Export individual student PDFs, a combined print-ready PDF, or the verification register Excel.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <button
+                type="button"
+                onClick={handleDownloadIndividualZip}
+                disabled={!records.length || !!progressText}
+                className="flex flex-col items-start gap-1.5 p-3.5 rounded-xl border border-slate-200 hover:bg-slate-50 disabled:opacity-40 text-left"
+              >
+                <Download className="w-4 h-4 text-indigo-600" />
+                <div className="text-xs font-semibold text-slate-900">Individual PDFs ZIP</div>
+                <div className="text-[11px] text-slate-500">1 file per student</div>
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadCombinedPdf}
+                disabled={!records.length || !!progressText}
+                className="flex flex-col items-start gap-1.5 p-3.5 rounded-xl border border-slate-200 hover:bg-slate-50 disabled:opacity-40 text-left"
+              >
+                <Download className="w-4 h-4 text-indigo-600" />
+                <div className="text-xs font-semibold text-slate-900">Combined Print PDF</div>
+                <div className="text-[11px] text-slate-500">Multi-page print deck</div>
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadExcelRegister}
+                disabled={!records.length}
+                className="flex flex-col items-start gap-1.5 p-3.5 rounded-xl border border-slate-200 hover:bg-slate-50 disabled:opacity-40 text-left"
+              >
+                <FileSpreadsheet className="w-4 h-4 text-indigo-600" />
+                <div className="text-xs font-semibold text-slate-900">Signed Excel Register</div>
+                <div className="text-[11px] text-slate-500">IDs + QR verify links</div>
+              </button>
+            </div>
+
+            {progressText && (
+              <div className="p-3 bg-indigo-50 border border-indigo-200 rounded-lg text-xs text-indigo-900 font-medium">
+                {progressText}
+              </div>
+            )}
+            {feedback && (
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800">
+                {feedback}
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <div className="text-xs font-semibold text-slate-700">Recent Batches</div>
+              {!batches.length ? (
+                <p className="text-xs text-slate-500">No batches generated yet.</p>
+              ) : (
+                <div className="max-h-36 overflow-y-auto space-y-1.5">
+                  {batches.map((b) => {
+                    const sel = activeBatch?.id === b.id;
+                    return (
+                      <button
+                        key={b.id}
+                        type="button"
+                        onClick={() => onSelectBatch(b)}
+                        className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg border text-xs text-left ${
+                          sel ? 'bg-indigo-50 border-indigo-200' : 'border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="truncate">
+                          <span className="font-semibold text-slate-900">{b.title}</span>
+                          <span className="text-slate-500"> · {b.count} certs</span>
+                        </div>
+                        <span className="text-[11px] text-slate-500 whitespace-nowrap">
+                          {b.syncedToSheet ? 'Sheet synced' : 'Local ready'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         </section>
       </div>
 
-      {/* Signed Cohort Table & Bulk Outputs */}
+      {/* Generated Table */}
       <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">
-              Signed Certificate Batch ({signedRecords.length})
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Each record holds an Ed25519-signed URL hash (<code className="font-mono">#p=...</code>) ready for PDFs, Netlify, and Google Sheets review.
-            </p>
+            <h3 className="text-base font-semibold text-slate-900">
+              Batch Records ({records.length})
+            </h3>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              type="search"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Filter students or IDs..."
-              className="px-3 py-1.5 border border-slate-200 rounded-lg text-xs w-52"
-            />
-            <button
-              type="button"
-              onClick={handleDownloadIndividualZip}
-              disabled={!signedRecords.length || !!progressText}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Individual PDFs ZIP
-            </button>
-            <button
-              type="button"
-              onClick={handleDownloadCombinedPdf}
-              disabled={!signedRecords.length || !!progressText}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Combined Print PDF
-            </button>
-            <button
-              type="button"
-              onClick={handleDownloadExcelRegister}
-              disabled={!signedRecords.length}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              Signed Excel Register
-            </button>
-          </div>
+          <input
+            type="search"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            placeholder="Filter student or ID..."
+            className="px-3 py-1.5 border border-slate-200 rounded-lg text-xs w-56"
+          />
         </div>
 
-        {progressText && (
-          <div className="px-3 py-2 bg-indigo-50 border border-indigo-200 rounded-lg text-xs text-indigo-900 font-medium">
-            {progressText}
-          </div>
-        )}
-
-        {!signedRecords.length ? (
-          <div className="py-12 text-center border border-dashed border-slate-200 rounded-lg space-y-2">
-            <p className="text-sm font-medium text-slate-800">No signed certificates yet</p>
-            <p className="text-xs text-slate-500">
-              Load the sample cohort or upload an Excel/CSV file above, then click &ldquo;Sign Batch with Ed25519&rdquo;.
-            </p>
+        {!records.length ? (
+          <div className="py-10 text-center border border-dashed border-slate-200 rounded-lg text-xs text-slate-500">
+            Click &ldquo;Generate Certificates&rdquo; above to sign and prepare your PDFs and Excel register.
           </div>
         ) : (
           <div className="overflow-x-auto border border-slate-200 rounded-lg">
@@ -563,17 +412,19 @@ export const BatchSignWorkspace: React.FC<BatchSignWorkspaceProps> = ({
                   <th className="py-2.5 px-3 font-semibold">Department</th>
                   <th className="py-2.5 px-3 font-semibold">Year</th>
                   <th className="py-2.5 px-3 font-semibold">Status</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Actions</th>
+                  {onInspectInVerify && (
+                    <th className="py-2.5 px-3 font-semibold text-right">Actions</th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {filteredRecords.map((rec) => (
-                  <tr key={rec.id} className="hover:bg-slate-50/80">
-                    <td className="py-2.5 px-3 font-mono text-slate-900 tabular-nums whitespace-nowrap">
+                {filtered.map((rec) => (
+                  <tr key={rec.id} className="hover:bg-slate-50">
+                    <td className="py-2.5 px-3 font-mono tabular-nums whitespace-nowrap">
                       {rec.id}
                     </td>
                     <td className="py-2.5 px-3 font-medium text-slate-900">
-                      {rec.publicFields['Student Name'] || rec.row['Student Name'] || '—'}
+                      {rec.publicFields['Student Name'] || rec.row['Student Name']}
                     </td>
                     <td className="py-2.5 px-3 text-slate-600">
                       {rec.publicFields['Department'] || '—'}
@@ -581,28 +432,28 @@ export const BatchSignWorkspace: React.FC<BatchSignWorkspaceProps> = ({
                     <td className="py-2.5 px-3 text-slate-600 tabular-nums">
                       {rec.publicFields['Year'] || '—'}
                     </td>
-                    <td className="py-2.5 px-3 whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => toggleStatus(rec.id)}
-                        className={`inline-flex items-center gap-1 text-xs font-semibold ${
+                    <td className="py-2.5 px-3">
+                      <span
+                        className={`inline-flex items-center gap-1 font-semibold ${
                           rec.status === 'valid' ? 'text-emerald-700' : 'text-red-700'
                         }`}
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
                         {rec.status === 'valid' ? 'Valid' : 'Revoked'}
-                      </button>
+                      </span>
                     </td>
-                    <td className="py-2.5 px-3 text-right whitespace-nowrap space-x-2">
-                      <button
-                        type="button"
-                        onClick={() => onInspectInVerify(rec)}
-                        className="inline-flex items-center gap-1 text-indigo-700 hover:underline font-medium"
-                      >
-                        <ShieldCheck className="w-3.5 h-3.5" />
-                        Test Verify
-                      </button>
-                    </td>
+                    {onInspectInVerify && (
+                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => onInspectInVerify(rec)}
+                          className="inline-flex items-center gap-1 text-indigo-700 hover:underline font-medium"
+                        >
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          Test Verify
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>

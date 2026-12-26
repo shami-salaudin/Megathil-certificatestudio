@@ -1,263 +1,399 @@
 import QRCode from 'qrcode';
 import { jsPDF } from 'jspdf';
 import JSZip from 'jszip';
-import type { CertElement, CertTemplate, SignedCertificate, StudentRow } from '../types/cert';
+import type { CertElement, CertShadow, CertTemplate, SignedCertificate, StudentRow } from '../types/cert';
 
-export function interpolateText(templateStr: string, row: StudentRow): string {
-  return String(templateStr || '').replace(/\{\{\s*([^}]+?)\s*\}\}/g, (_, key) => {
-    const k = key.trim();
-    if (row[k] != null && row[k] !== '') return String(row[k]);
-    const lower = k.toLowerCase();
+export interface RenderedBox {
+  cx: number;
+  cy: number;
+  w: number;
+  h: number;
+  rot: number;
+}
+
+export interface TextMetric {
+  h: number;
+  cx: number;
+  cy: number;
+  size: number;
+  lines: number;
+}
+
+function rrect(c: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+  const rad = Math.max(0, Math.min(r || 0, Math.abs(w) / 2, Math.abs(h) / 2));
+  c.beginPath();
+  c.moveTo(x + rad, y);
+  c.arcTo(x + w, y, x + w, y + h, rad);
+  c.arcTo(x + w, y + h, x, y + h, rad);
+  c.arcTo(x, y + h, x, y, rad);
+  c.arcTo(x, y, x + w, y, rad);
+  c.closePath();
+}
+
+function makeGrad(
+  c: CanvasRenderingContext2D,
+  c1: string,
+  c2: string | undefined,
+  angle: number | undefined,
+  w: number,
+  h: number
+) {
+  const a = ((angle || 0) * Math.PI) / 180;
+  const dx = (Math.cos(a) * w) / 2;
+  const dy = (Math.sin(a) * h) / 2;
+  const g = c.createLinearGradient(-dx, -dy, dx, dy);
+  g.addColorStop(0, c1);
+  g.addColorStop(1, c2 || c1);
+  return g;
+}
+
+function applyShadow(c: CanvasRenderingContext2D, s: CertShadow | undefined, S: number) {
+  if (s && s.blur > 0) {
+    c.shadowColor = s.color || 'rgba(0,0,0,0.35)';
+    c.shadowBlur = s.blur * S;
+    c.shadowOffsetX = (s.ox || 0) * S;
+    c.shadowOffsetY = (s.oy || 0) * S;
+  }
+}
+
+function place(c: CanvasRenderingContext2D, el: CertElement) {
+  c.translate(el.x, el.y);
+  c.rotate(((el.rot || 0) * Math.PI) / 180);
+  c.globalAlpha = el.opacity == null ? 1 : el.opacity;
+}
+
+export function substitutePlaceholders(text: string, row: StudentRow, raw?: boolean): string {
+  return String(text || '').replace(/\{\{\s*([^}]+?)\s*\}\}/g, (m, k) => {
+    if (raw) return m;
+    const key = k.trim();
+    if (row[key] != null && row[key] !== '') return String(row[key]);
+    const lower = key.toLowerCase();
     for (const rk of Object.keys(row)) {
       if (rk.toLowerCase() === lower && row[rk] != null && row[rk] !== '') {
         return String(row[rk]);
       }
     }
-    return `{{${k}}}`;
+    return '';
   });
 }
 
-interface TextRun {
-  text: string;
-  bold: boolean;
-  italic: boolean;
-  underline: boolean;
+function fontStr(el: CertElement, size: number, bold?: boolean, ital?: boolean): string {
+  return `${el.italic || ital ? 'italic ' : ''}${bold ? '700' : el.weight || '400'} ${size}px "${
+    el.font || 'Lora'
+  }", sans-serif`;
 }
 
-function parseRuns(line: string, baseBold: boolean, baseItalic: boolean, baseUnderline: boolean): TextRun[] {
-  const runs: TextRun[] = [];
-  const tokenRe = /(\*\*[^*]+\*\*|\^\^[^^]+\^\^|~~[^~]+~~)/g;
-  let last = 0;
-  let m: RegExpExecArray | null;
-  while ((m = tokenRe.exec(line)) !== null) {
-    if (m.index > last) {
-      runs.push({
-        text: line.slice(last, m.index),
-        bold: baseBold,
-        italic: baseItalic,
-        underline: baseUnderline,
-      });
+interface TextPart {
+  w: string;
+  b: boolean;
+  i: boolean;
+  u: boolean;
+  m?: number;
+}
+interface TextToken {
+  parts: TextPart[];
+  m: number;
+}
+interface TextLine {
+  tk: TextToken[];
+  last: boolean;
+  s: number;
+}
+
+function tokenize(par: string): TextToken[] {
+  const words: TextToken[] = [];
+  let bold = false;
+  let it = false;
+  let un = false;
+  let open = false;
+  par.split(/(\*\*|\^\^|~~)/).forEach((seg) => {
+    if (seg === '**') {
+      bold = !bold;
+      return;
     }
-    const tok = m[0];
-    if (tok.startsWith('**')) {
-      runs.push({ text: tok.slice(2, -2), bold: true, italic: baseItalic, underline: baseUnderline });
-    } else if (tok.startsWith('^^')) {
-      runs.push({ text: tok.slice(2, -2), bold: baseBold, italic: true, underline: baseUnderline });
-    } else if (tok.startsWith('~~')) {
-      runs.push({ text: tok.slice(2, -2), bold: baseBold, italic: baseItalic, underline: true });
+    if (seg === '^^') {
+      it = !it;
+      return;
     }
-    last = m.index + tok.length;
-  }
-  if (last < line.length) {
-    runs.push({
-      text: line.slice(last),
-      bold: baseBold,
-      italic: baseItalic,
-      underline: baseUnderline,
+    if (seg === '~~') {
+      un = !un;
+      return;
+    }
+    seg.split(' ').forEach((w, j) => {
+      if (j > 0) open = false;
+      if (w === '') return;
+      const q: TextPart = { w, b: bold, i: it, u: un };
+      if (open && words.length) words[words.length - 1].parts.push(q);
+      else words.push({ parts: [q], m: 0 });
+      open = true;
     });
-  }
-  return runs;
+  });
+  return words;
 }
 
-function drawOrnament(ctx: CanvasRenderingContext2D, el: CertElement): void {
-  const color = el.color || '#C59B42';
-  ctx.save();
-  ctx.strokeStyle = color;
-  ctx.fillStyle = color;
-
-  if (el.ornament === 'corners') {
-    const len = 46;
-    const pad = 10;
-    const corners: [number, number, number, number][] = [
-      [el.x, el.y, 1, 1],
-      [el.x + el.w, el.y, -1, 1],
-      [el.x, el.y + el.h, 1, -1],
-      [el.x + el.w, el.y + el.h, -1, -1],
-    ];
-    ctx.lineWidth = 3;
-    for (const [cx, cy, dx, dy] of corners) {
-      ctx.beginPath();
-      ctx.moveTo(cx, cy + dy * len);
-      ctx.lineTo(cx, cy);
-      ctx.lineTo(cx + dx * len, cy);
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.arc(cx + dx * pad, cy + dy * pad, 3.5, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  } else if (el.ornament === 'divider') {
-    const cy = el.y + el.h / 2;
-    const cx = el.x + el.w / 2;
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.moveTo(el.x, cy);
-    ctx.lineTo(cx - 26, cy);
-    ctx.moveTo(cx + 26, cy);
-    ctx.lineTo(el.x + el.w, cy);
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.moveTo(cx, cy - 8);
-    ctx.lineTo(cx + 10, cy);
-    ctx.lineTo(cx, cy + 8);
-    ctx.lineTo(cx - 10, cy);
-    ctx.closePath();
-    ctx.fill();
-  } else if (el.ornament === 'seal') {
-    const cx = el.x + el.w / 2;
-    const cy = el.y + el.h / 2;
-    const r = Math.min(el.w, el.h) / 2 - 4;
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    const teeth = 24;
-    for (let i = 0; i <= teeth * 2; i++) {
-      const ang = (i * Math.PI) / teeth;
-      const rad = i % 2 === 0 ? r : r - 6;
-      const px = cx + Math.cos(ang) * rad;
-      const py = cy + Math.sin(ang) * rad;
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    ctx.closePath();
-    ctx.stroke();
-
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.arc(cx, cy, r - 14, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.font = '700 13px "Plus Jakarta Sans", sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('ED25519', cx, cy - 8);
-    ctx.font = '600 11px "DM Sans", sans-serif';
-    ctx.fillText('SIGNED', cx, cy + 9);
-  }
-  ctx.restore();
-}
-
-function drawFormattedText(
-  ctx: CanvasRenderingContext2D,
+function layoutText(
+  c: CanvasRenderingContext2D,
   el: CertElement,
-  row: StudentRow
-): void {
-  const raw = interpolateText(el.text || '', row);
-  const lines = raw.split(/\r?\n/);
-  const fontName = el.font || 'DM Sans';
-  const size = el.size || 24;
-  const lineH = size * (el.lineHeight || 1.35);
-  const align = el.align || 'left';
-  const color = el.color || '#0F172A';
-  const letterSpacing = el.letterSpacing || 0;
+  row: StudentRow,
+  raw?: boolean
+) {
+  let text = substitutePlaceholders(el.text || '', row, raw);
+  if (el.upper) text = text.toUpperCase();
+  let size = el.size || 40;
+  const maxPx = el.w;
+  const wrap = el.wrap !== false;
+  let lines: TextLine[] = [];
+  (c as CanvasRenderingContext2D & { letterSpacing?: string }).letterSpacing = (el.ls || 0) + 'px';
 
-  ctx.save();
-  ctx.fillStyle = color;
-  ctx.strokeStyle = color;
-  ctx.textBaseline = 'alphabetic';
-
-  const setFont = (bold: boolean, italic: boolean) => {
-    const style = italic ? 'italic ' : '';
-    const weight = bold ? '700 ' : '400 ';
-    ctx.font = `${style}${weight}${size}px "${fontName}", sans-serif`;
-  };
-
-  const measureTextSpacing = (txt: string, bold: boolean, italic: boolean) => {
-    setFont(bold, italic);
-    if (!letterSpacing) return ctx.measureText(txt).width;
-    let w = 0;
-    for (let i = 0; i < txt.length; i++) {
-      w += ctx.measureText(txt[i]).width + (i < txt.length - 1 ? letterSpacing : 0);
-    }
-    return w;
-  };
-
-  const drawTextSpacing = (txt: string, x: number, y: number, bold: boolean, italic: boolean) => {
-    setFont(bold, italic);
-    if (!letterSpacing) {
-      ctx.fillText(txt, x, y);
-      return ctx.measureText(txt).width;
-    }
-    let cur = x;
-    for (let i = 0; i < txt.length; i++) {
-      ctx.fillText(txt[i], cur, y);
-      cur += ctx.measureText(txt[i]).width + (i < txt.length - 1 ? letterSpacing : 0);
-    }
-    return cur - x;
-  };
-
-  // Word-wrap runs per paragraph
-  interface WrappedLine {
-    runs: TextRun[];
-    width: number;
-  }
-  const wrapped: WrappedLine[] = [];
-
-  for (const para of lines) {
-    const runs = parseRuns(para, !!el.bold, !!el.italic, !!el.underline);
-    let currentRuns: TextRun[] = [];
-    let currentWidth = 0;
-
-    for (const run of runs) {
-      const words = run.text.split(/(\s+)/);
-      for (const word of words) {
-        if (!word) continue;
-        const w = measureTextSpacing(word, run.bold, run.italic);
-        if (currentWidth + w > el.w && currentRuns.length > 0 && word.trim() !== '') {
-          wrapped.push({ runs: currentRuns, width: currentWidth });
-          currentRuns = [];
-          currentWidth = 0;
-          if (word.trim() === '') continue;
-        }
-        const prev = currentRuns[currentRuns.length - 1];
-        if (
-          prev &&
-          prev.bold === run.bold &&
-          prev.italic === run.italic &&
-          prev.underline === run.underline
-        ) {
-          prev.text += word;
+  const build = () => {
+    lines = [];
+    c.font = fontStr(el, size, false);
+    const s = c.measureText(' ').width;
+    text.split('\n').forEach((par) => {
+      const tk = tokenize(par);
+      tk.forEach((k) => {
+        k.m = 0;
+        k.parts.forEach((q) => {
+          c.font = fontStr(el, size, q.b, q.i);
+          q.m = c.measureText(q.w).width;
+          k.m += q.m;
+        });
+      });
+      if (!wrap) {
+        lines.push({ tk, last: true, s });
+        return;
+      }
+      let cur: TextToken[] = [];
+      let cw = 0;
+      tk.forEach((k) => {
+        const add = (cur.length ? s : 0) + k.m;
+        if (cur.length && cw + add > maxPx) {
+          lines.push({ tk: cur, last: false, s });
+          cur = [k];
+          cw = k.m;
         } else {
-          currentRuns.push({ ...run, text: word });
+          cur.push(k);
+          cw += add;
         }
-        currentWidth += w;
-      }
-    }
-    wrapped.push({ runs: currentRuns, width: currentWidth });
-  }
+      });
+      lines.push({ tk: cur, last: true, s });
+    });
+  };
 
-  let curY = el.y + size;
-  for (const wl of wrapped) {
-    let startX = el.x;
-    if (align === 'center') startX = el.x + (el.w - wl.width) / 2;
-    else if (align === 'right') startX = el.x + (el.w - wl.width);
+  const lw = (L: TextLine) => {
+    let w = 0;
+    L.tk.forEach((k) => {
+      w += k.m;
+    });
+    return w + L.s * Math.max(0, L.tk.length - 1);
+  };
 
-    let cursorX = startX;
-    for (const run of wl.runs) {
-      const rw = drawTextSpacing(run.text, cursorX, curY, run.bold, run.italic);
-      if (run.underline) {
-        ctx.lineWidth = Math.max(1, size * 0.055);
-        ctx.beginPath();
-        ctx.moveTo(cursorX, curY + size * 0.14);
-        ctx.lineTo(cursorX + rw, curY + size * 0.14);
-        ctx.stroke();
-      }
-      cursorX += rw;
+  build();
+  if (!wrap) {
+    let guard = 0;
+    while (size > 12 && guard++ < 200 && Math.max(...lines.map(lw)) > maxPx) {
+      size -= 2;
+      build();
     }
-    curY += lineH;
   }
-  ctx.restore();
+  return { lines, size, lw };
 }
 
-const imageCache = new Map<string, HTMLImageElement>();
+function drawText(
+  c: CanvasRenderingContext2D,
+  el: CertElement,
+  row: StudentRow,
+  raw: boolean | undefined,
+  S: number,
+  out: Record<string, TextMetric>
+) {
+  const L = layoutText(c, el, row, raw);
+  const w = el.w;
+  const lhPx = L.size * (el.lh || 1.25);
+  const h = Math.max(1, L.lines.length) * lhPx;
+  const cx = el.x;
+  const cy = el.va === 'middle' ? el.y : el.y + h / 2;
+  out[el.id] = { h, cx, cy, size: L.size, lines: L.lines.length };
 
-async function loadImageCached(src: string): Promise<HTMLImageElement | null> {
+  c.save();
+  c.translate(cx, cy);
+  c.rotate(((el.rot || 0) * Math.PI) / 180);
+  c.globalAlpha = el.opacity == null ? 1 : el.opacity;
+  applyShadow(c, el.shadow, S);
+  c.fillStyle = el.color || '#000';
+  c.textAlign = 'left';
+  c.textBaseline = 'middle';
+  (c as CanvasRenderingContext2D & { letterSpacing?: string }).letterSpacing = (el.ls || 0) + 'px';
+
+  const top = -h / 2;
+  L.lines.forEach((Ln, i) => {
+    const ly = top + i * lhPx + lhPx / 2;
+    let lineW = Ln.tk.reduce((a, k) => a + k.m, 0) + Ln.s * Math.max(0, Ln.tk.length - 1);
+    let sx: number;
+    let gap = Ln.s;
+    const al = el.align || 'center';
+    if (al === 'justify') {
+      sx = -w / 2;
+      if (!Ln.last && Ln.tk.length > 1) {
+        gap = (w - (lineW - Ln.s * (Ln.tk.length - 1))) / (Ln.tk.length - 1);
+      }
+      lineW = w;
+    } else if (al === 'left') sx = -w / 2;
+    else if (al === 'right') sx = w / 2 - lineW;
+    else sx = -lineW / 2;
+
+    let x = sx;
+    Ln.tk.forEach((k, ki) => {
+      const nk = Ln.tk[ki + 1];
+      k.parts.forEach((q, qi) => {
+        c.font = fontStr(el, L.size, q.b, q.i);
+        c.fillText(q.w, x, ly);
+        if (q.u) {
+          const ext = qi === k.parts.length - 1 && nk && nk.parts[0].u ? gap : 0;
+          c.save();
+          c.shadowColor = 'transparent';
+          c.fillRect(x, ly + L.size * 0.42, (q.m || 0) + ext, Math.max(1.5, L.size / 18));
+          c.restore();
+        }
+        x += q.m || 0;
+      });
+      x += gap;
+    });
+
+    if (el.underline && Ln.tk.length) {
+      const uw = al === 'justify' && !Ln.last ? w : lineW;
+      c.save();
+      c.shadowColor = 'transparent';
+      c.fillRect(sx, ly + L.size * 0.42, uw, Math.max(1.5, L.size / 18));
+      c.restore();
+    }
+  });
+  c.restore();
+}
+
+function drawImageEl(
+  c: CanvasRenderingContext2D,
+  el: CertElement,
+  im: HTMLImageElement,
+  S: number
+) {
+  const w = el.w;
+  const h = el.h || (w * (im.naturalHeight || im.height || 1)) / Math.max(1, im.naturalWidth || im.width || 1);
+  const iw = im.naturalWidth || im.width || 1;
+  const ih = im.naturalHeight || im.height || 1;
+
+  c.save();
+  place(c, el);
+  if (el.flip) c.scale(-1, 1);
+  const fit = el.fit || 'contain';
+  let dw: number;
+  let dh: number;
+  if (fit === 'stretch') {
+    dw = w;
+    dh = h;
+  } else {
+    const sc = fit === 'cover' ? Math.max(w / iw, h / ih) : Math.min(w / iw, h / ih);
+    dw = iw * sc;
+    dh = ih * sc;
+  }
+
+  let src: HTMLImageElement | HTMLCanvasElement = im;
+  if (el.tint) {
+    const t = document.createElement('canvas');
+    t.width = Math.max(1, Math.round(dw * S));
+    t.height = Math.max(1, Math.round(dh * S));
+    const tc = t.getContext('2d');
+    if (tc) {
+      tc.drawImage(im, 0, 0, t.width, t.height);
+      tc.globalCompositeOperation = 'source-in';
+      tc.fillStyle = el.tint;
+      tc.fillRect(0, 0, t.width, t.height);
+      src = t;
+    }
+  }
+
+  if ((el.radius || 0) > 0 || fit === 'cover') {
+    rrect(c, -w / 2, -h / 2, w, h, el.radius || 0);
+    c.save();
+    c.clip();
+    c.drawImage(src, -dw / 2, -dh / 2, dw, dh);
+    c.restore();
+  } else {
+    c.drawImage(src, -dw / 2, -dh / 2, dw, dh);
+  }
+
+  if ((el.bw || 0) > 0) {
+    rrect(c, -w / 2, -h / 2, w, h, el.radius || 0);
+    c.lineWidth = el.bw!;
+    c.strokeStyle = el.bc || '#000';
+    c.stroke();
+  }
+  c.restore();
+}
+
+function drawShapeEl(c: CanvasRenderingContext2D, el: CertElement, S: number) {
+  const w = el.w;
+  const h = el.h || 100;
+  c.save();
+  place(c, el);
+  const path = () => {
+    if (el.kind === 'ellipse') {
+      c.beginPath();
+      c.ellipse(0, 0, w / 2, h / 2, 0, 0, 2 * Math.PI);
+    } else {
+      rrect(c, -w / 2, -h / 2, w, h, el.radius || 0);
+    }
+  };
+  const filled = el.fillOn !== false;
+  applyShadow(c, el.shadow, S);
+  if (filled) {
+    path();
+    c.fillStyle = el.grad
+      ? makeGrad(c, el.fill || '#ccc', el.fill2, el.gradAngle, w, h)
+      : el.fill || '#ccc';
+    c.fill();
+  }
+  if ((el.sw || 0) > 0) {
+    if (filled) c.shadowColor = 'transparent';
+    path();
+    c.lineWidth = el.sw!;
+    c.strokeStyle = el.stroke || '#000';
+    c.stroke();
+  }
+  c.restore();
+}
+
+function drawLineEl(c: CanvasRenderingContext2D, el: CertElement) {
+  c.save();
+  place(c, el);
+  c.strokeStyle = el.color || '#000';
+  c.lineWidth = el.th || 2;
+  const d = el.dash;
+  c.lineCap = d === 'dotted' ? 'round' : 'butt';
+  c.setLineDash(
+    d === 'dashed'
+      ? [(el.th || 2) * 4, (el.th || 2) * 3]
+      : d === 'dotted'
+        ? [0.01, (el.th || 2) * 2.2]
+        : []
+  );
+  c.beginPath();
+  c.moveTo(-el.w / 2, 0);
+  c.lineTo(el.w / 2, 0);
+  c.stroke();
+  c.restore();
+}
+
+const imgCache = new Map<string, HTMLImageElement>();
+
+export async function loadTemplateAsset(src: string): Promise<HTMLImageElement | null> {
   if (!src) return null;
-  if (imageCache.has(src)) return imageCache.get(src)!;
+  if (imgCache.has(src)) return imgCache.get(src)!;
   return new Promise((resolve) => {
     const img = new Image();
+    img.crossOrigin = 'anonymous';
     img.onload = () => {
-      imageCache.set(src, img);
+      imgCache.set(src, img);
       resolve(img);
     };
     img.onerror = () => resolve(null);
@@ -265,123 +401,204 @@ async function loadImageCached(src: string): Promise<HTMLImageElement | null> {
   });
 }
 
+export function boxOfElement(
+  el: CertElement,
+  metrics: Record<string, TextMetric>
+): RenderedBox {
+  if (el.type === 'text') {
+    const m = metrics[el.id];
+    const h = m ? m.h : (el.size || 40) * 1.25;
+    const cy = m ? m.cy : el.va === 'middle' ? el.y : el.y + h / 2;
+    return { cx: el.x, cy, w: el.w, h, rot: el.rot || 0 };
+  }
+  if (el.type === 'line') {
+    return { cx: el.x, cy: el.y, w: el.w, h: Math.max(24, el.th || 4), rot: el.rot || 0 };
+  }
+  return { cx: el.x, cy: el.y, w: el.w, h: el.h || el.w, rot: el.rot || 0 };
+}
+
 export async function renderCertificateCanvas(
   canvas: HTMLCanvasElement,
-  template: CertTemplate,
+  tpl: CertTemplate,
   row: StudentRow,
-  qrTargetUrl: string,
-  options?: { scale?: number; selectedId?: string | null }
-): Promise<void> {
-  const scale = options?.scale ?? 1;
-  const width = Math.round(template.pxW * scale);
-  const height = Math.round(template.pxH * scale);
-  if (canvas.width !== width) canvas.width = width;
-  if (canvas.height !== height) canvas.height = height;
+  qrUrl: string,
+  opts?: { scale?: number; raw?: boolean; selectedId?: string | null }
+): Promise<Record<string, TextMetric>> {
+  const S = opts?.scale ?? 1;
+  const W = tpl.W || 2000;
+  const H = tpl.H || 1414;
+  const out: Record<string, TextMetric> = {};
 
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
+  // Prepare images & QR canvases upfront
+  const assetUrls = new Set<string>();
+  if (tpl.bg && tpl.assets[tpl.bg]) assetUrls.add(tpl.assets[tpl.bg]);
+  tpl.els.forEach((el) => {
+    if (!el.hidden && el.type === 'image' && el.src && tpl.assets[el.src]) {
+      assetUrls.add(tpl.assets[el.src]);
+    }
+  });
+  await Promise.all(Array.from(assetUrls).map((u) => loadTemplateAsset(u)));
 
-  ctx.save();
-  ctx.scale(scale, scale);
+  const qrMatrixMap = new Map<string, { size: number; data: Uint8Array }>();
+  for (const el of tpl.els) {
+    if (!el.hidden && el.type === 'qr') {
+      const targetUrl = qrUrl || 'https://verify-megathil.netlify.app/?id=MGT-2026-0001-PREVIEW';
+      const ecLevel = targetUrl.length > 140 ? 'L' : 'M';
+      const qr = QRCode.create(targetUrl, { errorCorrectionLevel: ecLevel });
+      qrMatrixMap.set(el.id, { size: qr.modules.size, data: qr.modules.data });
+    }
+  }
 
-  // Canvas background
-  ctx.fillStyle = template.bg || '#FFFFFF';
-  ctx.fillRect(0, 0, template.pxW, template.pxH);
+  canvas.width = Math.round(W * S);
+  canvas.height = Math.round(H * S);
+  const c = canvas.getContext('2d');
+  if (!c) return out;
+  c.setTransform(S, 0, 0, S, 0, 0);
 
-  // Preload images & QR offscreen canvas in parallel
-  const qrCanvasCache = new Map<string, HTMLCanvasElement>();
+  // Background fill / gradient
+  c.save();
+  c.translate(W / 2, H / 2);
+  c.fillStyle = tpl.bg2
+    ? makeGrad(c, tpl.bgColor || '#fff', tpl.bg2, tpl.bgAngle == null ? 90 : tpl.bgAngle, W, H)
+    : tpl.bgColor || '#fff';
+  c.fillRect(-W / 2, -H / 2, W, H);
+  c.restore();
+
+  // Background image cover
+  const bgUrl = tpl.bg ? tpl.assets[tpl.bg] : '';
+  const bgi = bgUrl ? imgCache.get(bgUrl) : null;
+  if (bgi) {
+    const iw = bgi.naturalWidth || bgi.width;
+    const ih = bgi.naturalHeight || bgi.height;
+    const sc = Math.max(W / iw, H / ih);
+    c.save();
+    c.globalAlpha = tpl.bgOp == null ? 1 : tpl.bgOp;
+    c.drawImage(bgi, (W - iw * sc) / 2, (H - ih * sc) / 2, iw * sc, ih * sc);
+    c.restore();
+  }
+
+  // Border
+  const b = tpl.border;
+  if (b && b.style && b.style !== 'none') {
+    c.save();
+    c.strokeStyle = b.color || '#b8892b';
+    c.lineWidth = b.w;
+    c.strokeRect(b.inset, b.inset, W - 2 * b.inset, H - 2 * b.inset);
+    if (b.style === 'double') {
+      const i2 = b.inset + b.gap;
+      c.lineWidth = Math.max(1, b.w / 4);
+      c.strokeRect(i2, i2, W - 2 * i2, H - 2 * i2);
+    }
+    c.restore();
+  }
+
+  // Elements
+  for (const el of tpl.els) {
+    if (el.hidden) continue;
+    if (el.type === 'text') {
+      drawText(c, el, row, opts?.raw, S, out);
+    } else if (el.type === 'image') {
+      const im = el.src ? imgCache.get(tpl.assets[el.src]) : null;
+      if (im) drawImageEl(c, el, im, S);
+    } else if (el.type === 'shape') {
+      drawShapeEl(c, el, S);
+    } else if (el.type === 'line') {
+      drawLineEl(c, el);
+    } else if (el.type === 'qr') {
+      const qm = qrMatrixMap.get(el.id);
+      if (qm) {
+        c.save();
+        place(c, el);
+        const sz = el.w;
+        const pad = sz * 0.07;
+        const cell = (sz - pad * 2) / qm.size;
+        if (el.qbg) {
+          c.fillStyle = el.qbg;
+          c.fillRect(-sz / 2, -sz / 2, sz, sz);
+        }
+        c.fillStyle = el.color || '#000000';
+        const ox = -sz / 2 + pad;
+        const oy = -sz / 2 + pad;
+        for (let r = 0; r < qm.size; r++) {
+          for (let col = 0; col < qm.size; col++) {
+            if (qm.data[r * qm.size + col]) {
+              const x0 = ox + col * cell;
+              const y0 = oy + r * cell;
+              if (el.qstyle === 'round') {
+                rrect(c, x0, y0, cell, cell, cell * 0.38);
+                c.fill();
+              } else {
+                c.fillRect(x0, y0, cell + 0.25, cell + 0.25);
+              }
+            }
+          }
+        }
+        c.restore();
+      }
+    }
+  }
+
+  // Selection outline
+  if (opts?.selectedId) {
+    const selEl = tpl.els.find((e) => e.id === opts.selectedId && !e.hidden);
+    if (selEl) {
+      const box = boxOfElement(selEl, out);
+      c.save();
+      c.translate(box.cx, box.cy);
+      c.rotate((box.rot * Math.PI) / 180);
+      c.strokeStyle = '#4f46e5';
+      c.lineWidth = 3;
+      c.setLineDash([10, 7]);
+      c.strokeRect(-box.w / 2 - 6, -box.h / 2 - 6, box.w + 12, box.h + 12);
+      c.restore();
+    }
+  }
+
+  return out;
+}
+
+export async function inlineTemplateAssets(tpl: CertTemplate): Promise<CertTemplate> {
+  const copy: CertTemplate = JSON.parse(JSON.stringify(tpl));
+  const entries = Object.entries(copy.assets || {});
   await Promise.all(
-    template.elements.map(async (el) => {
-      if (el.hidden) return;
-      if (el.type === 'image' && el.src) {
-        await loadImageCached(el.src);
-      } else if (el.type === 'qr') {
-        const qcv = document.createElement('canvas');
-        await QRCode.toCanvas(qcv, qrTargetUrl || 'https://verify-megathil.netlify.app/', {
-          width: Math.max(200, Math.round(el.w)),
-          margin: 1,
-          errorCorrectionLevel: 'M',
-          color: {
-            dark: el.qrDark || '#0F172A',
-            light: el.qrLight || '#FFFFFF',
-          },
+    entries.map(async ([k, url]) => {
+      if (url.startsWith('data:')) return;
+      try {
+        const res = await fetch(url);
+        const blob = await res.blob();
+        const dataUrl = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || url));
+          reader.readAsDataURL(blob);
         });
-        qrCanvasCache.set(el.id, qcv);
+        copy.assets[k] = dataUrl;
+      } catch {
+        // keep original URL on error
       }
     })
   );
-
-  for (const el of template.elements) {
-    if (el.hidden) continue;
-    ctx.save();
-    if (el.opacity != null && el.opacity < 1) ctx.globalAlpha = el.opacity;
-
-    if (el.type === 'rect') {
-      if (el.fill && el.fill !== 'transparent') {
-        ctx.fillStyle = el.fill;
-        ctx.fillRect(el.x, el.y, el.w, el.h);
-      }
-      if (el.stroke && el.stroke !== 'transparent' && (el.strokeWidth ?? 1) > 0) {
-        ctx.strokeStyle = el.stroke;
-        ctx.lineWidth = el.strokeWidth ?? 2;
-        ctx.strokeRect(el.x, el.y, el.w, el.h);
-      }
-    } else if (el.type === 'line') {
-      ctx.strokeStyle = el.stroke || '#0F172A';
-      ctx.lineWidth = el.strokeWidth ?? 2;
-      ctx.beginPath();
-      ctx.moveTo(el.x, el.y);
-      ctx.lineTo(el.x + el.w, el.y);
-      ctx.stroke();
-    } else if (el.type === 'ornament') {
-      drawOrnament(ctx, el);
-    } else if (el.type === 'text') {
-      drawFormattedText(ctx, el, row);
-    } else if (el.type === 'image' && el.src) {
-      const img = imageCache.get(el.src);
-      if (img) ctx.drawImage(img, el.x, el.y, el.w, el.h);
-    } else if (el.type === 'qr') {
-      const qcv = qrCanvasCache.get(el.id);
-      if (qcv) {
-        ctx.fillStyle = el.qrLight || '#FFFFFF';
-        ctx.fillRect(el.x - 4, el.y - 4, el.w + 8, el.h + 8);
-        ctx.drawImage(qcv, el.x, el.y, el.w, el.h);
-      }
-    }
-
-    if (options?.selectedId && el.id === options.selectedId) {
-      ctx.strokeStyle = '#4F46E5';
-      ctx.lineWidth = 2.5;
-      ctx.setLineDash([8, 6]);
-      ctx.strokeRect(el.x - 4, el.y - 4, el.w + 8, Math.max(el.h, 24) + 8);
-      ctx.setLineDash([]);
-    }
-
-    ctx.restore();
-  }
-
-  ctx.restore();
+  return copy;
 }
 
 export async function exportSinglePdf(
-  template: CertTemplate,
+  tpl: CertTemplate,
   row: StudentRow,
-  qrTargetUrl: string,
+  qrUrl: string,
   filename: string
 ): Promise<void> {
   const cv = document.createElement('canvas');
-  await renderCertificateCanvas(cv, template, row, qrTargetUrl, { scale: 1 });
+  await renderCertificateCanvas(cv, tpl, row, qrUrl, { scale: 1 });
   const pdf = new jsPDF({
-    orientation: template.mmW >= template.mmH ? 'l' : 'p',
+    orientation: tpl.mmW >= tpl.mmH ? 'l' : 'p',
     unit: 'mm',
-    format: [template.mmW, template.mmH],
+    format: [tpl.mmW, tpl.mmH],
   });
-  pdf.addImage(cv.toDataURL('image/jpeg', 0.94), 'JPEG', 0, 0, template.mmW, template.mmH);
+  pdf.addImage(cv.toDataURL('image/jpeg', 0.94), 'JPEG', 0, 0, tpl.mmW, tpl.mmH);
   pdf.save(filename.endsWith('.pdf') ? filename : `${filename}.pdf`);
 }
 
 export async function exportBatchIndividualPdfZip(
-  template: CertTemplate,
+  tpl: CertTemplate,
   records: SignedCertificate[],
   onProgress?: (done: number, total: number) => void
 ): Promise<Blob> {
@@ -390,42 +607,39 @@ export async function exportBatchIndividualPdfZip(
 
   for (let i = 0; i < records.length; i++) {
     const rec = records[i];
-    await renderCertificateCanvas(cv, template, rec.row, rec.verifyUrl, { scale: 1 });
+    await renderCertificateCanvas(cv, tpl, rec.row, rec.verifyUrl, { scale: 1 });
     const pdf = new jsPDF({
-      orientation: template.mmW >= template.mmH ? 'l' : 'p',
+      orientation: tpl.mmW >= tpl.mmH ? 'l' : 'p',
       unit: 'mm',
-      format: [template.mmW, template.mmH],
+      format: [tpl.mmW, tpl.mmH],
     });
-    pdf.addImage(cv.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, template.mmW, template.mmH);
-    const ab = pdf.output('arraybuffer');
+    pdf.addImage(cv.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, tpl.mmW, tpl.mmH);
     const safeName = String(rec.row['Student Name'] || rec.id)
       .trim()
       .replace(/[^A-Za-z0-9._-]+/g, '_');
-    zip.file(`${rec.id}_${safeName}.pdf`, ab);
+    zip.file(`${rec.id}_${safeName}.pdf`, pdf.output('arraybuffer'));
     onProgress?.(i + 1, records.length);
   }
-
   return zip.generateAsync({ type: 'blob' });
 }
 
 export async function exportCombinedPrintPdf(
-  template: CertTemplate,
+  tpl: CertTemplate,
   records: SignedCertificate[],
   onProgress?: (done: number, total: number) => void
 ): Promise<Blob> {
   const cv = document.createElement('canvas');
   const pdf = new jsPDF({
-    orientation: template.mmW >= template.mmH ? 'l' : 'p',
+    orientation: tpl.mmW >= tpl.mmH ? 'l' : 'p',
     unit: 'mm',
-    format: [template.mmW, template.mmH],
+    format: [tpl.mmW, tpl.mmH],
   });
 
   for (let i = 0; i < records.length; i++) {
-    if (i > 0) pdf.addPage([template.mmW, template.mmH], template.mmW >= template.mmH ? 'l' : 'p');
-    await renderCertificateCanvas(cv, template, records[i].row, records[i].verifyUrl, { scale: 1 });
-    pdf.addImage(cv.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, template.mmW, template.mmH);
+    if (i > 0) pdf.addPage([tpl.mmW, tpl.mmH], tpl.mmW >= tpl.mmH ? 'l' : 'p');
+    await renderCertificateCanvas(cv, tpl, records[i].row, records[i].verifyUrl, { scale: 1 });
+    pdf.addImage(cv.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, tpl.mmW, tpl.mmH);
     onProgress?.(i + 1, records.length);
   }
-
   return pdf.output('blob');
 }

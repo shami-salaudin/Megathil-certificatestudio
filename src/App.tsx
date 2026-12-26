@@ -1,39 +1,18 @@
-import React, { Component, useEffect, useState } from 'react';
+import React, { Component, useCallback, useEffect, useState } from 'react';
+import { AdminWorkspace } from './components/AdminWorkspace';
+import { AuthGate } from './components/AuthGate';
 import { BatchSignWorkspace } from './components/BatchSignWorkspace';
-import { DeployWorkspace } from './components/DeployWorkspace';
 import { StudioWorkspace } from './components/StudioWorkspace';
 import { VerifyWorkspace } from './components/VerifyWorkspace';
-import {
-  generateCertificateId,
-  generateEd25519Bundle,
-  signCertificateRecord,
-} from './lib/crypto';
-import { BUILTIN_TEMPLATES, SAMPLE_COHORT } from './lib/templates';
+import { BUILTIN_TEMPLATES, SAMPLE_COHORT } from './lib/megathilTemplates';
 import type {
+  AuthUser,
+  BatchSummary,
   CertTemplate,
   SignedCertificate,
-  SigningKeyBundle,
-  SiteConfig,
   StudentRow,
   WorkspaceTab,
 } from './types/cert';
-
-const STORAGE_KEYS = {
-  templates: 'mgt_certsign_templates_v2',
-  keyBundle: 'mgt_certsign_key_v2',
-  siteConfig: 'mgt_certsign_site_v2',
-};
-
-const DEFAULT_SITE_CONFIG: SiteConfig = {
-  orgName: 'Megathil Endeavours',
-  baseUrl: 'https://verify-megathil.netlify.app/',
-  sheetApiUrl: '',
-  adminKey: '',
-  allowedPublicFields: ['Student Name', 'Department', 'Year', 'Program'],
-  allowDownloads: true,
-  headline: 'Verify a Megathil Certificate',
-  footer: 'Megathil Endeavours (OPC) Private Limited · Ed25519 Signed Credentials',
-};
 
 class AppErrorBoundary extends Component<
   { children: React.ReactNode },
@@ -52,26 +31,17 @@ class AppErrorBoundary extends Component<
         <div className="min-h-screen flex items-center justify-center bg-slate-50 p-6">
           <div className="max-w-lg w-full bg-white border border-red-200 rounded-xl p-6 space-y-3">
             <h1 className="text-base font-bold text-red-900">
-              Application error caught
+              Something went wrong
             </h1>
             <p className="text-xs text-slate-700 font-mono break-all">
               {this.state.error.message}
             </p>
             <button
               type="button"
-              onClick={() => {
-                try {
-                  localStorage.removeItem(STORAGE_KEYS.templates);
-                  localStorage.removeItem(STORAGE_KEYS.keyBundle);
-                  localStorage.removeItem(STORAGE_KEYS.siteConfig);
-                } catch {
-                  // ignore
-                }
-                window.location.reload();
-              }}
+              onClick={() => window.location.reload()}
               className="px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold"
             >
-              Reset Local State &amp; Reload
+              Reload Studio
             </button>
           </div>
         </div>
@@ -81,114 +51,118 @@ class AppErrorBoundary extends Component<
   }
 }
 
-function loadInitialState(): {
-  templates: CertTemplate[];
-  keyBundle: SigningKeyBundle;
-  siteConfig: SiteConfig;
-  signedRecords: SignedCertificate[];
-} {
-  let templates = BUILTIN_TEMPLATES;
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.templates);
-    if (raw) {
-      const parsed = JSON.parse(raw) as CertTemplate[];
-      if (Array.isArray(parsed) && parsed.length) templates = parsed;
+function mergeTemplates(serverList: CertTemplate[]): CertTemplate[] {
+  const byId = new Map<string, CertTemplate>();
+  BUILTIN_TEMPLATES.forEach((t) => byId.set(t.id, t));
+  serverList.forEach((t) => {
+    if (t && t.id && Array.isArray(t.els)) {
+      byId.set(t.id, t);
     }
-  } catch {
-    // ignore
-  }
-
-  let keyBundle: SigningKeyBundle | null = null;
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.keyBundle);
-    if (raw) {
-      const parsed = JSON.parse(raw) as SigningKeyBundle;
-      if (parsed && parsed.publicKeyB64 && parsed.keyId) keyBundle = parsed;
-    }
-  } catch {
-    // ignore
-  }
-  if (!keyBundle) {
-    keyBundle = generateEd25519Bundle(DEFAULT_SITE_CONFIG.orgName);
-  }
-
-  let siteConfig = DEFAULT_SITE_CONFIG;
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.siteConfig);
-    if (raw) {
-      siteConfig = { ...DEFAULT_SITE_CONFIG, ...JSON.parse(raw), adminKey: '' };
-    }
-  } catch {
-    // ignore
-  }
-
-  const tplId = templates[0]?.id || 'megathil-campus';
-  const signedRecords = keyBundle.secretKeyB64
-    ? SAMPLE_COHORT.map((row, idx) =>
-        signCertificateRecord({
-          row: {
-            ...row,
-            'Certificate ID': generateCertificateId('MGT-2026', idx, 6),
-          },
-          templateId: tplId,
-          issuedAt: row['Issued Date'] || '2026-12-26',
-          allowedPublicFields: siteConfig.allowedPublicFields,
-          keyBundle: keyBundle!,
-          baseUrl: siteConfig.baseUrl,
-        })
-      )
-    : [];
-
-  return { templates, keyBundle, siteConfig, signedRecords };
+  });
+  return Array.from(byId.values());
 }
 
 function StudioShell() {
-  const [initial] = useState(loadInitialState);
+  const [booting, setBooting] = useState(true);
+  const [authStatus, setAuthStatus] = useState<{
+    hasAdmin: boolean;
+    envAdminConfigured: boolean;
+  }>({ hasAdmin: false, envAdminConfigured: false });
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [user, setUser] = useState<AuthUser | null>(null);
+
   const [tab, setTab] = useState<WorkspaceTab>('studio');
-  const [templates, setTemplates] = useState<CertTemplate[]>(initial.templates);
+  const [templates, setTemplates] = useState<CertTemplate[]>(BUILTIN_TEMPLATES);
   const [activeTemplateId, setActiveTemplateId] = useState<string>(
-    initial.templates[0]?.id || 'megathil-campus'
+    BUILTIN_TEMPLATES[0].id
   );
-  const [keyBundle, setKeyBundle] = useState<SigningKeyBundle>(initial.keyBundle);
-  const [siteConfig, setSiteConfig] = useState<SiteConfig>(initial.siteConfig);
   const [rawRows, setRawRows] = useState<StudentRow[]>(SAMPLE_COHORT);
-  const [signedRecords, setSignedRecords] = useState<SignedCertificate[]>(
-    initial.signedRecords
-  );
+  const [batches, setBatches] = useState<BatchSummary[]>([]);
+  const [activeBatchId, setActiveBatchId] = useState<string | null>(null);
+  const [baseUrl, setBaseUrl] = useState<string>('https://verify-megathil.netlify.app/');
   const [verifyTarget, setVerifyTarget] = useState<SignedCertificate | null>(null);
-  const [exportToast, setExportToast] = useState<string | null>(null);
 
   const activeTemplate =
     templates.find((t) => t.id === activeTemplateId) || templates[0];
+  const activeBatch =
+    batches.find((b) => b.id === activeBatchId) || batches[0] || null;
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.templates, JSON.stringify(templates));
-    } catch {
-      // ignore
+    let active = true;
+    fetch('/api/auth/status')
+      .then((r) => r.json())
+      .then((data) => {
+        if (!active) return;
+        setAuthStatus({
+          hasAdmin: !!data.hasAdmin,
+          envAdminConfigured: !!data.envAdminConfigured,
+        });
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setBooting(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const loadWorkspaceData = useCallback(async (token: string) => {
+    const headers = { Authorization: `Bearer ${token}` };
+    const [tplRes, batchRes, siteRes] = await Promise.all([
+      fetch('/api/templates', { headers }),
+      fetch('/api/batches', { headers }),
+      fetch('/api/site/public-settings', { headers }),
+    ]);
+
+    if (tplRes.status === 401 || batchRes.status === 401) {
+      setAuthToken(null);
+      setUser(null);
+      return;
     }
-  }, [templates]);
+
+    if (tplRes.ok) {
+      const data = await tplRes.json();
+      setTemplates(mergeTemplates(data.templates || []));
+    }
+    if (batchRes.ok) {
+      const data = await batchRes.json();
+      const list = (data.batches || []) as BatchSummary[];
+      setBatches(list);
+      setActiveBatchId((prev) =>
+        prev && list.some((b) => b.id === prev) ? prev : list[0]?.id || null
+      );
+    }
+    if (siteRes.ok) {
+      const data = await siteRes.json();
+      if (data.baseUrl) setBaseUrl(data.baseUrl);
+    }
+  }, []);
 
   useEffect(() => {
-    try {
-      const toSave: SigningKeyBundle = keyBundle.encryptedSecret
-        ? { ...keyBundle, secretKeyB64: null }
-        : keyBundle;
-      localStorage.setItem(STORAGE_KEYS.keyBundle, JSON.stringify(toSave));
-    } catch {
-      // ignore
+    if (authToken && user) {
+      loadWorkspaceData(authToken).catch(() => {});
     }
-  }, [keyBundle]);
+  }, [authToken, user, loadWorkspaceData]);
 
-  useEffect(() => {
-    try {
-      const { adminKey: _omit, ...safeCfg } = siteConfig;
-      void _omit;
-      localStorage.setItem(STORAGE_KEYS.siteConfig, JSON.stringify(safeCfg));
-    } catch {
-      // ignore
-    }
-  }, [siteConfig]);
+  const handleAuthenticated = (token: string, authedUser: AuthUser) => {
+    setAuthToken(token);
+    setUser(authedUser);
+    setTab('studio');
+    setAuthStatus((prev) => ({
+      ...prev,
+      hasAdmin: prev.hasAdmin || authedUser.role === 'admin',
+    }));
+  };
+
+  const handleSignOut = () => {
+    setAuthToken(null);
+    setUser(null);
+    setBatches([]);
+    setActiveBatchId(null);
+    setVerifyTarget(null);
+    setTab('studio');
+  };
 
   const handleUpdateTemplate = (updated: CertTemplate) => {
     setTemplates((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
@@ -199,49 +173,56 @@ function StudioShell() {
     setActiveTemplateId(tpl.id);
   };
 
-  const handleToggleRevoke = (id: string) => {
-    setSignedRecords((prev) =>
-      prev.map((r) =>
-        r.id === id ? { ...r, status: r.status === 'valid' ? 'revoked' : 'valid' } : r
-      )
+  const handleSaveTemplateToServer = async (tpl: CertTemplate) => {
+    if (!authToken) return;
+    const res = await fetch('/api/templates', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
+      body: JSON.stringify({ template: tpl }),
+    });
+    if (!res.ok) throw new Error('Could not save template.');
+  };
+
+  if (booting) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 text-sm text-slate-600">
+        Loading Megathil CertSign Studio...
+      </div>
     );
-  };
+  }
 
-  const handleExportNetlifyZip = async () => {
-    setExportToast('Packaging verification-website.zip...');
-    try {
-      const { exportNetlifyVerificationZip } = await import('./lib/netlifyExporter');
-      const blob = await exportNetlifyVerificationZip({
-        site: siteConfig,
-        keyBundle,
-        templates,
-        records: signedRecords,
-      });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'verification-website.zip';
-      a.click();
-      URL.revokeObjectURL(url);
-      setExportToast('Downloaded verification-website.zip — drop onto Netlify to deploy.');
-      setTimeout(() => setExportToast(null), 3500);
-    } catch (err) {
-      setExportToast(err instanceof Error ? err.message : 'Export failed.');
-    }
-  };
+  if (!authToken || !user) {
+    return (
+      <AuthGate
+        hasAdmin={authStatus.hasAdmin}
+        envAdminConfigured={authStatus.envAdminConfigured}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
+  }
 
-  const previewRecord = signedRecords[0] || null;
+  const allSignedRecords: SignedCertificate[] = batches.flatMap((b) => b.records || []);
+  const previewRecord = activeBatch?.records?.[0] || null;
   const previewRow: StudentRow = previewRecord?.row || {
-    ...SAMPLE_COHORT[0],
+    ...rawRows[0],
     'Certificate ID': 'MGT-2026-0001-PREVIEW',
   };
 
-  const navItems: { id: WorkspaceTab; label: string }[] = [
-    { id: 'studio', label: 'Studio' },
-    { id: 'batch', label: 'Batch & Sign' },
-    { id: 'verify', label: 'Verify Portal' },
-    { id: 'deploy', label: 'Netlify & Sheet' },
-  ];
+  const navItems: { id: WorkspaceTab; label: string }[] =
+    user.role === 'admin'
+      ? [
+          { id: 'studio', label: 'Studio' },
+          { id: 'batch', label: 'Batch & Sign' },
+          { id: 'verify', label: 'Verify Portal' },
+          { id: 'admin', label: 'Admin' },
+        ]
+      : [
+          { id: 'studio', label: 'Studio' },
+          { id: 'batch', label: 'Batch & Downloads' },
+        ];
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
@@ -281,20 +262,14 @@ function StudioShell() {
           <div className="shrink-0">
             <button
               type="button"
-              onClick={handleExportNetlifyZip}
-              className="px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 transition-colors whitespace-nowrap shrink-0"
+              onClick={handleSignOut}
+              className="px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
             >
-              Export Netlify ZIP
+              Sign Out ({user.role === 'admin' ? 'Admin' : 'Manager'})
             </button>
           </div>
         </div>
       </header>
-
-      {exportToast && (
-        <div className="bg-slate-900 text-white text-xs py-2 px-6 text-center">
-          {exportToast}
-        </div>
-      )}
 
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-6 py-6">
         {tab === 'studio' && (
@@ -304,49 +279,63 @@ function StudioShell() {
             onSelectTemplate={setActiveTemplateId}
             onUpdateTemplate={handleUpdateTemplate}
             onImportTemplate={handleImportTemplate}
+            onSaveTemplateToServer={handleSaveTemplateToServer}
             previewRow={previewRow}
             previewRecord={previewRecord}
-            baseUrl={siteConfig.baseUrl}
+            baseUrl={baseUrl}
           />
         )}
 
         {tab === 'batch' && (
           <BatchSignWorkspace
-            keyBundle={keyBundle}
-            onChangeKeyBundle={setKeyBundle}
+            user={user}
+            authToken={authToken}
+            activeTemplate={activeTemplate}
             rawRows={rawRows}
             onChangeRawRows={setRawRows}
-            signedRecords={signedRecords}
-            onChangeSignedRecords={setSignedRecords}
-            activeTemplate={activeTemplate}
-            siteConfig={siteConfig}
-            onChangeSiteConfig={setSiteConfig}
-            onInspectInVerify={(rec) => {
-              setVerifyTarget(rec);
-              setTab('verify');
+            batches={batches}
+            activeBatch={activeBatch}
+            onBatchCreated={(batch) => {
+              setBatches((prev) => [batch, ...prev]);
+              setActiveBatchId(batch.id);
+            }}
+            onSelectBatch={(batch) => {
+              setActiveBatchId(batch.id);
+              if (templates.some((t) => t.id === batch.templateId)) {
+                setActiveTemplateId(batch.templateId);
+              }
+            }}
+            onInspectInVerify={
+              user.role === 'admin'
+                ? (rec) => {
+                    setVerifyTarget(rec);
+                    setTab('verify');
+                  }
+                : undefined
+            }
+          />
+        )}
+
+        {tab === 'verify' && user.role === 'admin' && (
+          <VerifyWorkspace
+            authToken={authToken}
+            isAdmin={true}
+            templates={templates}
+            signedRecords={allSignedRecords}
+            initialRecord={verifyTarget}
+            baseUrl={baseUrl}
+            onStatusChanged={() => {
+              loadWorkspaceData(authToken).catch(() => {});
             }}
           />
         )}
 
-        {tab === 'verify' && (
-          <VerifyWorkspace
+        {tab === 'admin' && user.role === 'admin' && (
+          <AdminWorkspace
+            authToken={authToken}
             templates={templates}
-            keyBundle={keyBundle}
-            siteConfig={siteConfig}
-            signedRecords={signedRecords}
-            initialRecord={verifyTarget}
-            onToggleRevoke={handleToggleRevoke}
-          />
-        )}
-
-        {tab === 'deploy' && (
-          <DeployWorkspace
-            siteConfig={siteConfig}
-            onChangeSiteConfig={setSiteConfig}
-            keyBundle={keyBundle}
-            activeTemplate={activeTemplate}
-            signedRecords={signedRecords}
-            onExportNetlifyZip={handleExportNetlifyZip}
+            batches={batches}
+            onRefreshAll={() => loadWorkspaceData(authToken)}
           />
         )}
       </main>

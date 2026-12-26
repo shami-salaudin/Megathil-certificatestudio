@@ -1,0 +1,2313 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { getStore } from '@netlify/blobs';
+import express from 'express';
+import nacl from 'tweetnacl';
+
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const VAULT_FILE = path.join(DATA_DIR, 'vault.json');
+
+export interface StoredUser {
+  id: string;
+  name: string;
+  email: string;
+  role: 'admin' | 'manager';
+  status: 'active' | 'pending' | 'disabled';
+  pinSalt: string;
+  pinHash: string;
+  createdAt: string;
+}
+
+export interface StoredBatch {
+  id: string;
+  title: string;
+  templateId: string;
+  templateName: string;
+  createdById: string;
+  createdByName: string;
+  createdByEmail: string;
+  createdAt: string;
+  count: number;
+  syncedToSheet: boolean;
+  syncedAt?: string;
+  records: StoredRecord[];
+}
+
+export interface StoredRecord {
+  id: string;
+  slug: string;
+  row: Record<string, string>;
+  publicFields: Record<string, string>;
+  templateId: string;
+  issuedAt: string;
+  token: string;
+  verifyUrl: string;
+  status: 'valid' | 'revoked';
+}
+
+export interface StoredLmsKey {
+  id: string;
+  label: string;
+  prefix: string;
+  keyHash: string;
+  createdAt: string;
+  lastUsedAt?: string;
+}
+
+export interface VaultData {
+  sessionSecret?: string;
+  users: StoredUser[];
+  signingKey: {
+    keyId: string;
+    publicKeyB64: string;
+    secretKeyB64: string;
+    createdAt: string;
+  };
+  templates: Record<string, unknown>[];
+  batches: StoredBatch[];
+  lmsApiKeys: StoredLmsKey[];
+  config: {
+    orgName: string;
+    baseUrl: string;
+    headline: string;
+    footer: string;
+    allowedPublicFields: string[];
+    allowDownloads: boolean;
+    googleScriptUrl: string;
+    googleAdminKey: string;
+    netlifyAuthToken: string;
+    netlifySiteId: string;
+    webhookUrl: string;
+  };
+}
+
+function toBase64Url(bytes: Uint8Array): string {
+  return Buffer.from(bytes)
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '');
+}
+
+function fromBase64Url(str: string): Uint8Array {
+  const padded = str.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((str.length + 3) % 4);
+  return new Uint8Array(Buffer.from(padded, 'base64'));
+}
+
+function slugifyId(id: string): string {
+  return String(id ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9._-]+/g, '_');
+}
+
+function computeKeyId(pub: Uint8Array): string {
+  return crypto.createHash('sha256').update(pub).digest('hex').slice(0, 8).toUpperCase();
+}
+
+function createEd25519Key() {
+  const kp = nacl.sign.keyPair();
+  return {
+    keyId: computeKeyId(kp.publicKey),
+    publicKeyB64: toBase64Url(kp.publicKey),
+    secretKeyB64: toBase64Url(kp.secretKey),
+    createdAt: new Date().toISOString().slice(0, 10),
+  };
+}
+
+function hashPin(pin: string, salt?: string): { salt: string; hash: string } {
+  const s = salt || crypto.randomBytes(16).toString('hex');
+  const h = crypto.scryptSync(pin, s, 32).toString('hex');
+  return { salt: s, hash: h };
+}
+
+function verifyPin(pin: string, salt: string, expectedHash: string): boolean {
+  const actual = Buffer.from(crypto.scryptSync(pin, salt, 32).toString('hex'), 'hex');
+  const target = Buffer.from(expectedHash, 'hex');
+  if (actual.length !== target.length) return false;
+  return crypto.timingSafeEqual(actual, target);
+}
+
+function isNetlifyBlobsAvailable(): boolean {
+  return Boolean((globalThis as { netlifyBlobsContext?: unknown }).netlifyBlobsContext);
+}
+
+function createInitialVault(): VaultData {
+  return {
+    sessionSecret: crypto.randomBytes(32).toString('hex'),
+    users: [],
+    signingKey: createEd25519Key(),
+    templates: [],
+    batches: [],
+    lmsApiKeys: [],
+    config: {
+      orgName: 'Megathil Endeavours',
+      baseUrl: (process.env.PORTAL_BASE_URL || 'https://verify-megathil.netlify.app/').trim(),
+      headline: 'Verify a Megathil Certificate',
+      footer: 'Megathil Endeavours (OPC) Private Limited',
+      allowedPublicFields: ['Student Name', 'Department', 'Year', 'Program'],
+      allowDownloads: true,
+      googleScriptUrl: (process.env.GOOGLE_SCRIPT_URL || '').trim(),
+      googleAdminKey: (process.env.GOOGLE_ADMIN_KEY || '').trim(),
+      netlifyAuthToken: (process.env.NETLIFY_AUTH_TOKEN || '').trim(),
+      netlifySiteId: (process.env.NETLIFY_SITE_ID || '').trim(),
+      webhookUrl: '',
+    },
+  };
+}
+
+function normalizeVault(raw: Partial<VaultData>): VaultData {
+  const fallback = createInitialVault();
+  return {
+    sessionSecret: raw.sessionSecret || fallback.sessionSecret,
+    users: Array.isArray(raw.users) ? raw.users : [],
+    signingKey: raw.signingKey || fallback.signingKey,
+    templates: Array.isArray(raw.templates) ? raw.templates : [],
+    batches: Array.isArray(raw.batches) ? raw.batches : [],
+    lmsApiKeys: Array.isArray(raw.lmsApiKeys) ? raw.lmsApiKeys : [],
+    config: {
+      ...fallback.config,
+      ...(raw.config || {}),
+    },
+  };
+}
+
+async function loadVault(): Promise<VaultData> {
+  if (isNetlifyBlobsAvailable()) {
+    const store = getStore({ name: 'megathil-vault', consistency: 'strong' });
+    try {
+      const stored = (await store.get('vault.json', { type: 'json' })) as Partial<VaultData> | null;
+      if (stored && typeof stored === 'object') {
+        const normalized = normalizeVault(stored);
+        if (!stored.sessionSecret) {
+          await store.setJSON('vault.json', normalized);
+        }
+        return normalized;
+      }
+    } catch {
+      // Fall through to initialize fresh vault
+    }
+    const fresh = createInitialVault();
+    await store.setJSON('vault.json', fresh);
+    return fresh;
+  }
+
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  if (fs.existsSync(VAULT_FILE)) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(VAULT_FILE, 'utf8')) as Partial<VaultData>;
+      const normalized = normalizeVault(raw);
+      if (!raw.sessionSecret) {
+        fs.writeFileSync(VAULT_FILE, JSON.stringify(normalized, null, 2), 'utf8');
+      }
+      return normalized;
+    } catch {
+      // fall through to fresh vault
+    }
+  }
+  const initial = createInitialVault();
+  await saveVault(initial);
+  return initial;
+}
+
+async function saveVault(vault: VaultData): Promise<void> {
+  if (isNetlifyBlobsAvailable()) {
+    const store = getStore({ name: 'megathil-vault', consistency: 'strong' });
+    await store.setJSON('vault.json', vault);
+    return;
+  }
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(VAULT_FILE, JSON.stringify(vault, null, 2), 'utf8');
+}
+
+function getSessionSecret(vault: VaultData): string {
+  return (process.env.SESSION_SECRET || '').trim() || vault.sessionSecret || 'megathil-fallback-secret';
+}
+
+function signSession(user: StoredUser, secret: string): string {
+  const exp = Date.now() + 1000 * 60 * 60 * 12;
+  const body = toBase64Url(
+    Buffer.from(JSON.stringify({ uid: user.id, role: user.role, exp }), 'utf8')
+  );
+  const sig = crypto.createHmac('sha256', secret).update(body).digest('base64url');
+  return `${body}.${sig}`;
+}
+
+function verifySession(
+  token: string,
+  secret: string
+): { uid: string; role: 'admin' | 'manager' } | null {
+  const parts = String(token || '').split('.');
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
+  const expected = crypto.createHmac('sha256', secret).update(body).digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(fromBase64Url(body)).toString('utf8'));
+    if (!parsed.uid || !parsed.exp || Date.now() > Number(parsed.exp)) return null;
+    return { uid: String(parsed.uid), role: parsed.role };
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeUser(u: StoredUser) {
+  return {
+    id: u.id,
+    name: u.name,
+    email: u.email,
+    role: u.role,
+    status: u.status,
+    createdAt: u.createdAt,
+  };
+}
+
+function generateCertId(prefix: string, index: number, suffixLen = 6): string {
+  const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const seq = String(index + 1).padStart(4, '0');
+  const clean = (prefix || 'MGT-2026').trim().replace(/-+$/g, '');
+  if (suffixLen <= 0) return `${clean}-${seq}`;
+  const bytes = crypto.randomBytes(suffixLen);
+  let rnd = '';
+  for (let i = 0; i < suffixLen; i++) rnd += ALPHABET[bytes[i] % ALPHABET.length];
+  return `${clean}-${seq}-${rnd}`;
+}
+
+function signRecordServer(
+  vault: VaultData,
+  params: {
+    row: Record<string, string>;
+    templateId: string;
+    issuedAt: string;
+    id: string;
+    qrMode?: 'short' | 'embedded';
+    status?: 'valid' | 'revoked';
+    preserveAllFields?: boolean;
+  }
+): StoredRecord {
+  const publicFields: Record<string, string> = {};
+  const allowed =
+    params.preserveAllFields || !vault.config.allowedPublicFields.length
+      ? Object.keys(params.row)
+      : vault.config.allowedPublicFields;
+
+  for (const field of allowed) {
+    if (
+      field === 'Certificate ID' ||
+      field === 'Slug' ||
+      field === 'Status' ||
+      field === 'Template' ||
+      field === 'Data' ||
+      field === 'Public JSON' ||
+      field === 'Signature Token' ||
+      field === 'Verify URL' ||
+      field === 'Updated At'
+    ) {
+      continue;
+    }
+    const val = params.row[field];
+    if (val != null && String(val).trim() !== '') {
+      publicFields[field] = String(val).trim();
+    }
+  }
+
+  const sortedData: Record<string, string> = {};
+  Object.keys(publicFields)
+    .sort()
+    .forEach((k) => {
+      sortedData[k] = publicFields[k];
+    });
+
+  const payload = {
+    v: 1,
+    id: params.id,
+    t: params.templateId,
+    iss: params.issuedAt,
+    k: vault.signingKey.keyId,
+    d: sortedData,
+  };
+  const payloadBytes = new Uint8Array(Buffer.from(JSON.stringify(payload), 'utf8'));
+  const secretBytes = fromBase64Url(vault.signingKey.secretKeyB64);
+  const sigBytes = nacl.sign.detached(payloadBytes, secretBytes);
+  const token = `${toBase64Url(payloadBytes)}.${toBase64Url(sigBytes)}`;
+  const base = (vault.config.baseUrl || 'https://verify-megathil.netlify.app/')
+    .trim()
+    .replace(/[?#].*$/, '')
+    .replace(/\/+$/, '');
+
+  const mode = params.qrMode === 'embedded' ? 'embedded' : 'short';
+  const verifyUrl =
+    mode === 'embedded' ? `${base}/#p=${token}` : `${base}/?id=${encodeURIComponent(params.id)}`;
+
+  return {
+    id: params.id,
+    slug: slugifyId(params.id),
+    row: { ...params.row, 'Certificate ID': params.id, 'Issued Date': params.issuedAt },
+    publicFields,
+    templateId: params.templateId,
+    issuedAt: params.issuedAt,
+    token,
+    verifyUrl,
+    status: params.status === 'revoked' ? 'revoked' : 'valid',
+  };
+}
+
+function inlineLocalAssetsServer(
+  tpl: Record<string, unknown> | undefined
+): Record<string, unknown> | undefined {
+  if (!tpl || typeof tpl !== 'object') return tpl;
+  const clone = JSON.parse(JSON.stringify(tpl)) as Record<string, unknown>;
+  const assets = clone.assets as Record<string, unknown> | undefined;
+  if (!assets || typeof assets !== 'object') return clone;
+
+  const candidateRoots = [
+    path.resolve(process.cwd(), 'public'),
+    path.resolve(process.cwd(), 'dist'),
+  ];
+  const mimeByExt: Record<string, string> = {
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.png': 'image/png',
+    '.webp': 'image/webp',
+    '.svg': 'image/svg+xml',
+  };
+
+  for (const [k, v] of Object.entries(assets)) {
+    if (typeof v !== 'string' || !v.startsWith('/assets/')) continue;
+    for (const root of candidateRoots) {
+      const candidate = path.resolve(root, v.slice(1));
+      if (!candidate.startsWith(root + path.sep) || !fs.existsSync(candidate)) continue;
+      try {
+        const ext = path.extname(candidate).toLowerCase();
+        const mime = mimeByExt[ext] || 'application/octet-stream';
+        const b64 = fs.readFileSync(candidate).toString('base64');
+        assets[k] = `data:${mime};base64,${b64}`;
+        break;
+      } catch {
+        // try next root
+      }
+    }
+  }
+  return clone;
+}
+
+async function pushTemplateToGoogleSheet(
+  vault: VaultData,
+  template: Record<string, unknown>
+): Promise<{ ok: boolean; error?: string }> {
+  const url = (vault.config.googleScriptUrl || process.env.GOOGLE_SCRIPT_URL || '').trim();
+  const key = (vault.config.googleAdminKey || process.env.GOOGLE_ADMIN_KEY || '').trim();
+  if (!url || !key) return { ok: false, error: 'Google Sheet not configured yet.' };
+  const inlined = inlineLocalAssetsServer(template) || template;
+  const tplMap: Record<string, unknown> = {};
+  if (typeof inlined.id === 'string') tplMap[inlined.id] = inlined;
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'save_templates',
+      key,
+      template: inlined,
+      templates: tplMap,
+    }),
+  });
+  return resp.json();
+}
+
+async function pushToGoogleSheet(
+  vault: VaultData,
+  records: StoredRecord[],
+  template: Record<string, unknown> | undefined,
+  overwrite = false
+): Promise<{
+  ok: boolean;
+  added?: number;
+  updated?: number;
+  unchanged?: number;
+  skipped?: number;
+  total?: number;
+  duplicates?: string[];
+  duplicateCount?: number;
+  error?: string;
+}> {
+  const url = (vault.config.googleScriptUrl || process.env.GOOGLE_SCRIPT_URL || '').trim();
+  const key = (vault.config.googleAdminKey || process.env.GOOGLE_ADMIN_KEY || '').trim();
+  if (!url || !key) {
+    return { ok: false, error: 'Google Script URL or Admin Key is not configured yet.' };
+  }
+  const inlinedTpl = inlineLocalAssetsServer(template);
+  const tplMap: Record<string, unknown> = {};
+  if (inlinedTpl && typeof inlinedTpl.id === 'string') {
+    tplMap[inlinedTpl.id] = inlinedTpl;
+  }
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'publish',
+      key,
+      overwrite,
+      site: {
+        orgName: vault.config.orgName,
+        baseUrl: vault.config.baseUrl,
+        allowedPublicFields: vault.config.allowedPublicFields,
+        allowDownloads: vault.config.allowDownloads,
+        headline: vault.config.headline,
+        footer: vault.config.footer,
+      },
+      template: inlinedTpl || null,
+      templates: tplMap,
+      records: records.map((r) => ({
+        id: r.id,
+        status: r.status,
+        templateId: r.templateId,
+        t: r.templateId,
+        issuedAt: r.issuedAt,
+        issued: r.issuedAt,
+        keyId: vault.signingKey.keyId,
+        verifyUrl: r.verifyUrl,
+        token: r.token,
+        publicFields: r.publicFields,
+        row: r.publicFields,
+      })),
+    }),
+  });
+  return resp.json();
+}
+
+async function syncStatusToGoogleSheet(
+  vault: VaultData,
+  updates: { id: string; status: 'valid' | 'revoked' }[]
+): Promise<{ ok: boolean; error?: string }> {
+  const url = (vault.config.googleScriptUrl || process.env.GOOGLE_SCRIPT_URL || '').trim();
+  const key = (vault.config.googleAdminKey || process.env.GOOGLE_ADMIN_KEY || '').trim();
+  if (!url || !key) return { ok: false, error: 'Google Sheet not configured.' };
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ action: 'status', key, updates }),
+  });
+  return resp.json();
+}
+
+function buildAppsScriptForVault(vault: VaultData): string {
+  return `/**
+ * Megathil CertSign v5.2 — Auto-Template Sync, Zero-Loss Google Sheet Sync & Verifier
+ * 100% backward-compatible with BOTH your legacy 6-column Certificates sheet
+ * (Slug, Certificate ID, Status, Template, Issued, Data) AND the Studio portal.
+ * Paste into Extensions -> Apps Script in your EXISTING Google Sheet and Deploy as Web App (New version).
+ */
+var ADMIN_KEY = 'REPLACE-WITH-LONG-RANDOM-ADMIN-SECRET';
+var TRUSTED_PUBLIC_KEY = '${vault.signingKey.publicKeyB64}';
+
+var CERT_HEAD = [
+  'Slug', 'Certificate ID', 'Student Name', 'Department', 'Year',
+  'Program', 'Status', 'Template', 'Issued At', 'Verify URL', 'Public JSON', 'Signature Token', 'Updated At'
+];
+var PROTECTED_TABS = { Config: 1, Templates: 1, AuditLog: 1 };
+var SAFE_PUBLIC_COLS = {
+  'Student Name': 1, 'Department': 1, 'Year': 1, 'Program': 1,
+  'Issued Date': 1, 'Course': 1, 'College': 1
+};
+
+function ss_() { return SpreadsheetApp.getActiveSpreadsheet(); }
+function cache_() { return CacheService.getScriptCache(); }
+function sheet_(name, head) {
+  var s = ss_().getSheetByName(name);
+  if (!s) {
+    s = ss_().insertSheet(name);
+    s.getRange(1, 1, 1, head.length).setValues([head]);
+    s.getRange(1, 1, 1, head.length).setFontWeight('bold');
+    s.getRange(1, 1, 5000, head.length).setNumberFormat('@');
+    if (s.setFrozenRows) s.setFrozenRows(1);
+  }
+  return s;
+}
+function out_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+function slug_(id) {
+  return String(id == null ? '' : id).trim().toUpperCase().replace(/[^A-Z0-9._-]+/g, '_');
+}
+function clearCaches_() { cache_().removeAll(['cfg_v5', 'rev_v5']); }
+function onEdit() { clearCaches_(); }
+
+function findHeaderCol_(head, candidates) {
+  for (var i = 0; i < candidates.length; i++) {
+    var cand = candidates[i].toLowerCase();
+    for (var c = 0; c < head.length; c++) {
+      if (String(head[c] || '').trim().toLowerCase() === cand) return c;
+    }
+  }
+  return -1;
+}
+
+function findCertInSheet_(s, slug) {
+  var last = s.getLastRow(), cols = s.getLastColumn();
+  if (last < 2 || cols < 1) return null;
+  var vals = s.getRange(1, 1, last, cols).getDisplayValues();
+  var head = vals[0].map(function (h) { return String(h || '').trim(); });
+  var slugIdx = findHeaderCol_(head, ['Slug']);
+  var idIdx = findHeaderCol_(head, ['Certificate ID', 'Cert ID', 'Certificate No', 'ID']);
+  for (var r = 1; r < vals.length; r++) {
+    var row = vals[r];
+    var candSlug = slugIdx >= 0 ? slug_(row[slugIdx]) : '';
+    var candId = idIdx >= 0 ? slug_(row[idIdx]) : '';
+    if ((candSlug && candSlug === slug) || (candId && candId === slug)) {
+      var obj = {};
+      head.forEach(function (h, ci) { if (h) obj[h] = String(row[ci] == null ? '' : row[ci]); });
+      return { head: head, row: obj, rowNumber: r + 1 };
+    }
+  }
+  return null;
+}
+
+function doGet(e) {
+  try {
+    var p = (e && e.parameter) || {};
+    var a = p.action || 'verify';
+    if (a === 'revocations') {
+      var cr = cache_().get('rev_v5');
+      if (cr) return ContentService.createTextOutput(cr).setMimeType(ContentService.MimeType.JSON);
+      var revoked = [];
+      var s = ss_().getSheetByName('Certificates');
+      if (s && s.getLastRow() >= 2 && s.getLastColumn() >= 1) {
+        var vals = s.getRange(1, 1, s.getLastRow(), s.getLastColumn()).getDisplayValues();
+        var head = vals[0];
+        var sIdx = findHeaderCol_(head, ['Slug', 'Certificate ID']);
+        var stIdx = findHeaderCol_(head, ['Status']);
+        if (sIdx < 0) sIdx = 0;
+        if (stIdx >= 0) {
+          for (var r = 1; r < vals.length; r++) {
+            if (String(vals[r][stIdx] || '').trim().toLowerCase() === 'revoked') {
+              revoked.push(slug_(vals[r][sIdx]));
+            }
+          }
+        }
+      }
+      var revJson = JSON.stringify({ revoked: revoked, updatedAt: new Date().toISOString() });
+      cache_().put('rev_v5', revJson, 180);
+      return ContentService.createTextOutput(revJson).setMimeType(ContentService.MimeType.JSON);
+    }
+    if (a === 'verify') {
+      var slug = slug_(p.id);
+      if (!slug) return out_({ found: false });
+      var certSheet = ss_().getSheetByName('Certificates');
+      if (!certSheet) return out_({ found: false });
+      var hit = findCertInSheet_(certSheet, slug);
+      if (!hit) return out_({ found: false });
+      var o = hit.row, pub = {};
+      var jsonStr = o['Public JSON'] || o['Data'] || '';
+      if (jsonStr) {
+        try { pub = JSON.parse(jsonStr); } catch (err) {}
+      }
+      Object.keys(SAFE_PUBLIC_COLS).forEach(function (k) {
+        if (o[k] && !pub[k]) pub[k] = o[k];
+      });
+      var rawStatus = String(o['Status'] || '').trim().toLowerCase();
+      return out_({
+        found: true,
+        id: o['Certificate ID'] || p.id,
+        status: rawStatus || 'invalid',
+        t: o['Template'] || 'megathil',
+        issued: o['Issued At'] || o['Issued Date'] || o['Issued'] || '',
+        verifyUrl: o['Verify URL'] || '',
+        token: o['Signature Token'] || '',
+        row: pub
+      });
+    }
+    if (a === 'template') {
+      var ts = ss_().getSheetByName('Templates');
+      if (!ts || ts.getLastRow() < 2) return out_({ found: false });
+      var parts = [];
+      ts.getRange(2, 1, ts.getLastRow() - 1, Math.min(3, ts.getLastColumn())).getValues().forEach(function (r) {
+        if (String(r[0]) === String(p.t)) parts.push([Number(r[1]), String(r[2])]);
+      });
+      if (!parts.length) return out_({ found: false });
+      parts.sort(function (x, y) { return x[0] - y[0]; });
+      return out_({ found: true, tpl: JSON.parse(parts.map(function (x) { return x[1]; }).join('')) });
+    }
+    if (a === 'config') {
+      var cc = cache_().get('cfg_v5');
+      if (cc) return ContentService.createTextOutput(cc).setMimeType(ContentService.MimeType.JSON);
+      var cs = sheet_('Config', ['Key', 'Value']), cLast = cs.getLastRow(), site = {};
+      if (cLast >= 2) cs.getRange(2, 1, cLast - 1, 2).getValues().forEach(function (r) { if (String(r[0]) === 'site') { try { site = JSON.parse(r[1]); } catch (err) {} } });
+      var cfgPayload = JSON.stringify({ site: site, publicKey: TRUSTED_PUBLIC_KEY });
+      cache_().put('cfg_v5', cfgPayload, 21600);
+      return ContentService.createTextOutput(cfgPayload).setMimeType(ContentService.MimeType.JSON);
+    }
+    return out_({ error: 'unknown action' });
+  } catch (err) {
+    return out_({ error: String(err) });
+  }
+}
+
+function doPost(e) {
+  var lock = LockService.getScriptLock(), locked = false;
+  try {
+    var b = JSON.parse(e.postData.contents);
+    if (!ADMIN_KEY || ADMIN_KEY === 'REPLACE-WITH-LONG-RANDOM-ADMIN-SECRET') return out_({ ok: false, error: 'Set ADMIN_KEY in Code.gs first.' });
+    if (b.key !== ADMIN_KEY) return out_({ ok: false, error: 'Invalid admin key' });
+    lock.waitLock(30000); locked = true;
+    if (b.action === 'ping') {
+      var sheets = ss_().getSheets();
+      var certS = ss_().getSheetByName('Certificates') || sheets[0];
+      return out_({ ok: true, count: Math.max(0, certS.getLastRow() - 1), tabs: sheets.map(function (s) { return s.getName(); }) });
+    }
+    if (b.action === 'list_tabs') return out_(listTabs_());
+    if (b.action === 'read_sheet') return out_(readSheet_(b.tab));
+    if (b.action === 'sync_edit') return out_(syncEdit_(b));
+    if (b.action === 'save_templates') { saveTemplates_(b); clearCaches_(); return out_({ ok: true }); }
+    if (b.action === 'publish') return out_(publish_(b));
+    if (b.action === 'status') return out_(status_(b));
+    return out_({ ok: false, error: 'unknown action' });
+  } catch (err) {
+    return out_({ ok: false, error: String(err) });
+  } finally {
+    if (locked) { try { lock.releaseLock(); } catch (x) {} }
+  }
+}
+
+function listTabs_() {
+  var tabs = ss_().getSheets()
+    .filter(function (s) { return !PROTECTED_TABS[s.getName()]; })
+    .map(function (s) { return { name: s.getName(), rows: Math.max(0, s.getLastRow() - 1) }; });
+  return { ok: true, tabs: tabs };
+}
+
+function readSheet_(tabName) {
+  var name = String(tabName || 'Certificates');
+  if (PROTECTED_TABS[name]) return { ok: false, error: 'Protected system tab cannot be read in editor: ' + name };
+  var s = tabName ? ss_().getSheetByName(tabName) : (ss_().getSheetByName('Certificates') || ss_().getSheets()[0]);
+  if (!s) return { ok: false, error: 'Sheet tab not found: ' + tabName };
+  if (PROTECTED_TABS[s.getName()]) return { ok: false, error: 'Protected system tab: ' + s.getName() };
+  var last = s.getLastRow(), cols = s.getLastColumn();
+  if (last < 1 || cols < 1) return { ok: true, tab: s.getName(), headers: [], rows: [], tabs: listTabs_().tabs };
+  var vals = s.getRange(1, 1, last, cols).getDisplayValues();
+  var headers = vals[0].map(function (h, i) { return String(h || '').trim() || ('Column ' + (i + 1)); });
+  var rows = [];
+  for (var r = 1; r < vals.length; r++) {
+    var empty = vals[r].every(function (c) { return String(c || '').trim() === ''; });
+    if (empty) continue;
+    var obj = { _rowNumber: r + 1 };
+    headers.forEach(function (h, ci) { obj[h] = String(vals[r][ci] == null ? '' : vals[r][ci]); });
+    rows.push(obj);
+  }
+  return { ok: true, tab: s.getName(), headers: headers, rows: rows, tabs: listTabs_().tabs };
+}
+
+function syncEdit_(b) {
+  var s = b.tab ? ss_().getSheetByName(b.tab) : (ss_().getSheetByName('Certificates') || ss_().getSheets()[0]);
+  if (!s) return { ok: false, error: 'Tab not found: ' + b.tab };
+  if (PROTECTED_TABS[s.getName()]) return { ok: false, error: 'Protected system tab cannot be edited: ' + s.getName() };
+  var lastRow = s.getLastRow(), lastCol = Math.max(s.getLastColumn(), 1);
+  var currVals = lastRow >= 1 ? s.getRange(1, 1, lastRow, lastCol).getDisplayValues() : [[]];
+  var head = currVals.length ? currVals[0].map(function (h) { return String(h || '').trim(); }) : [];
+  var desiredHeaders = (b.headers || []).filter(function (h) { return String(h || '').trim() !== ''; });
+  desiredHeaders.forEach(function (h) {
+    if (head.indexOf(h) === -1) {
+      head.push(h);
+      s.getRange(1, head.length).setValue(h).setFontWeight('bold');
+    }
+  });
+  var updated = 0, added = 0, deleted = 0;
+  var appends = [];
+  (b.upserts || []).forEach(function (item) {
+    var line = head.map(function (h) { return item[h] == null ? '' : String(item[h]); });
+    var rn = Number(item._rowNumber || 0);
+    if (rn >= 2 && rn <= lastRow) {
+      var prevRow = currVals[rn - 1] || [];
+      var rowChanged = false;
+      for (var ci = 0; ci < head.length; ci++) {
+        var prevVal = prevRow[ci] == null ? '' : String(prevRow[ci]);
+        if (line[ci] !== prevVal) {
+          s.getRange(rn, ci + 1).setValue(line[ci]);
+          rowChanged = true;
+        }
+      }
+      if (rowChanged) updated++;
+    } else {
+      appends.push(line);
+    }
+  });
+  if (appends.length) {
+    s.getRange(s.getLastRow() + 1, 1, appends.length, head.length).setValues(appends);
+    added = appends.length;
+  }
+  var delNums = (b.deletes || []).slice().sort(function (a, b2) { return Number(b2) - Number(a); });
+  delNums.forEach(function (rn) {
+    var n = Number(rn);
+    if (n >= 2 && n <= s.getLastRow()) { s.deleteRow(n); deleted++; }
+  });
+  clearCaches_();
+  var log = sheet_('AuditLog', ['Timestamp', 'Action', 'Summary']);
+  log.appendRow([new Date().toISOString(), 'SHEET_EDIT', 'Tab ' + s.getName() + ': +' + added + ' / ~' + updated + ' / -' + deleted]);
+  return { ok: true, tab: s.getName(), added: added, updated: updated, deleted: deleted };
+}
+
+function saveTemplates_(b) {
+  var tpls = {};
+  if (b.templates && typeof b.templates === 'object') {
+    Object.keys(b.templates).forEach(function (k) { tpls[k] = b.templates[k]; });
+  }
+  if (b.template && b.template.id) {
+    tpls[String(b.template.id)] = b.template;
+  }
+  var keys = Object.keys(tpls);
+  if (!keys.length) return;
+  var ts = sheet_('Templates', ['Key', 'Part', 'Data']);
+  var tLast = ts.getLastRow();
+  var partsByKey = {}, rowsByKey = {};
+  if (tLast >= 2) {
+    var existingRows = ts.getRange(2, 1, tLast - 1, Math.min(3, ts.getLastColumn())).getValues();
+    existingRows.forEach(function (r, idx) {
+      var rk = String(r[0] || '');
+      if (!rk) return;
+      if (!partsByKey[rk]) { partsByKey[rk] = []; rowsByKey[rk] = []; }
+      partsByKey[rk].push([Number(r[1] || 0), String(r[2] || '')]);
+      rowsByKey[rk].push(idx + 2);
+    });
+  }
+  var existingJoined = {};
+  Object.keys(partsByKey).forEach(function (rk) {
+    partsByKey[rk].sort(function (x, y) { return x[0] - y[0]; });
+    existingJoined[rk] = partsByKey[rk].map(function (x) { return x[1]; }).join('');
+  });
+
+  var rowsToDelete = [];
+  var trows = [];
+  keys.forEach(function (key) {
+    var str = JSON.stringify(tpls[key]);
+    if (existingJoined[key] === str) return;
+    if (rowsByKey[key] && rowsByKey[key].length) {
+      rowsByKey[key].forEach(function (rn) { rowsToDelete.push(rn); });
+    }
+    for (var i = 0, n = 0; i < str.length; i += 45000, n++) trows.push([key, n, str.substr(i, 45000)]);
+  });
+  rowsToDelete.sort(function (x, y) { return y - x; }).forEach(function (rn) {
+    ts.deleteRow(rn);
+  });
+  if (trows.length) ts.getRange(ts.getLastRow() + 1, 1, trows.length, 3).setValues(trows);
+}
+
+function publish_(b) {
+  var s = sheet_('Certificates', CERT_HEAD);
+  var last = s.getLastRow(), cols = Math.max(s.getLastColumn(), 1);
+  var head = s.getRange(1, 1, 1, cols).getDisplayValues()[0].map(function (h) { return String(h || '').trim(); });
+  ['Verify URL', 'Signature Token', 'Updated At'].forEach(function (col) {
+    if (head.indexOf(col) === -1) {
+      head.push(col);
+      s.getRange(1, head.length).setValue(col).setFontWeight('bold');
+    }
+  });
+  var slugIdx = findHeaderCol_(head, ['Slug']);
+  var idIdx = findHeaderCol_(head, ['Certificate ID', 'Cert ID']);
+  var jsonIdx = findHeaderCol_(head, ['Public JSON', 'Data']);
+  var stIdx = findHeaderCol_(head, ['Status']);
+  var existing = {};
+  if (last >= 2) {
+    var vals = s.getRange(2, 1, last - 1, head.length).getDisplayValues();
+    vals.forEach(function (r, i) {
+      var k = slugIdx >= 0 ? slug_(r[slugIdx]) : (idIdx >= 0 ? slug_(r[idIdx]) : '');
+      if (!k && idIdx >= 0) k = slug_(r[idIdx]);
+      if (k) {
+        existing[k] = {
+          row: i + 2,
+          cells: r,
+          data: jsonIdx >= 0 ? String(r[jsonIdx] || '') : '',
+          status: stIdx >= 0 ? String(r[stIdx] || '').trim().toLowerCase() : ''
+        };
+      }
+    });
+  }
+  var recs = b.records || [], dups = [], seen = {};
+  recs.forEach(function (r) {
+    var k = slug_(r.id), ex = existing[k];
+    var pf = r.publicFields || r.row || {};
+    var pubStr = JSON.stringify(pf);
+    if (ex && ex.data && ex.data !== pubStr) dups.push(r.id);
+  });
+  if (dups.length && !b.overwrite) {
+    return { ok: false, duplicates: dups.slice(0, 50), duplicateCount: dups.length };
+  }
+
+  var now = new Date().toISOString(), add = [], added = 0, updated = 0, same = 0, skipped = 0;
+  recs.forEach(function (r) {
+    var k = slug_(r.id);
+    if (!k || seen[k]) { skipped++; return; }
+    seen[k] = 1;
+    var pf = r.publicFields || r.row || {};
+    var pubStr = JSON.stringify(pf);
+    var tplId = String(r.templateId || r.t || '');
+    var issAt = String(r.issuedAt || r.issued || '');
+    var ex = existing[k];
+    var finalStatus = (ex && ex.status === 'revoked') ? 'revoked' : (String(r.status || '').toLowerCase() === 'revoked' ? 'revoked' : 'valid');
+    if (ex && ex.data === pubStr && (!r.token || (head.indexOf('Signature Token') >= 0 && ex.cells[head.indexOf('Signature Token')]))) {
+      same++;
+      return;
+    }
+    var line = head.map(function (h, ci) {
+      var prev = ex ? ex.cells[ci] : '';
+      if (h === 'Slug') return k;
+      if (h === 'Certificate ID') return String(r.id);
+      if (h === 'Status') return finalStatus;
+      if (h === 'Template') return tplId || prev || '';
+      if (h === 'Issued' || h === 'Issued At' || h === 'Issued Date') return issAt || prev || '';
+      if (h === 'Data' || h === 'Public JSON') return pubStr;
+      if (h === 'Verify URL') return String(r.verifyUrl || prev || '');
+      if (h === 'Signature Token') return String(r.token || prev || '');
+      if (h === 'Updated At') return now;
+      if (pf[h] != null) return String(pf[h]);
+      return prev != null ? String(prev) : '';
+    });
+    if (ex) { s.getRange(ex.row, 1, 1, head.length).setValues([line]); updated++; }
+    else { add.push(line); added++; }
+  });
+  if (add.length) s.getRange(s.getLastRow() + 1, 1, add.length, head.length).setValues(add);
+  saveTemplates_(b);
+  if (b.site) {
+    var cs = sheet_('Config', ['Key', 'Value']), cLast = cs.getLastRow(), foundRow = -1;
+    if (cLast >= 2) cs.getRange(2, 1, cLast - 1, 1).getValues().forEach(function (r, i) { if (String(r[0]) === 'site') foundRow = i + 2; });
+    if (foundRow > 0) cs.getRange(foundRow, 2).setValue(JSON.stringify(b.site)); else cs.appendRow(['site', JSON.stringify(b.site)]);
+  }
+  clearCaches_();
+  var log = sheet_('AuditLog', ['Timestamp', 'Action', 'Summary']);
+  log.appendRow([now, 'PUBLISH', 'Added ' + added + ', Updated ' + updated + ', Unchanged ' + same]);
+  return { ok: true, added: added, updated: updated, unchanged: same, skipped: skipped, total: Math.max(0, s.getLastRow() - 1) };
+}
+
+function status_(b) {
+  var s = ss_().getSheetByName('Certificates');
+  if (!s) return { ok: true, changed: 0, missing: (b.updates || []).map(function (u) { return u.id; }) };
+  var last = s.getLastRow(), cols = s.getLastColumn(), changed = 0, missing = [];
+  if (last >= 2 && cols >= 1) {
+    var head = s.getRange(1, 1, 1, cols).getDisplayValues()[0].map(function (h) { return String(h || '').trim(); });
+    var slugIdx = findHeaderCol_(head, ['Slug', 'Certificate ID']);
+    var stIdx = findHeaderCol_(head, ['Status']);
+    var updIdx = findHeaderCol_(head, ['Updated At']);
+    if (slugIdx < 0) slugIdx = 0;
+    if (stIdx >= 0) {
+      var vals = s.getRange(2, 1, last - 1, cols).getDisplayValues();
+      (b.updates || []).forEach(function (u) {
+        var target = slug_(u.id), found = false;
+        for (var i = 0; i < vals.length; i++) {
+          if (slug_(vals[i][slugIdx]) === target) {
+            s.getRange(i + 2, stIdx + 1).setValue(u.status === 'revoked' ? 'revoked' : 'valid');
+            if (updIdx >= 0) s.getRange(i + 2, updIdx + 1).setValue(new Date().toISOString());
+            changed++;
+            found = true;
+            break;
+          }
+        }
+        if (!found) missing.push(u.id);
+      });
+    }
+  }
+  clearCaches_();
+  return { ok: true, changed: changed, missing: missing };
+}
+`;
+}
+
+const wrap =
+  (
+    fn: (
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => Promise<void> | void
+  ): express.RequestHandler =>
+  (req, res, next) => {
+    Promise.resolve(fn(req, res, next)).catch((err) => {
+      if (!res.headersSent) {
+        res
+          .status(500)
+          .json({ error: err instanceof Error ? err.message : 'Internal server error.' });
+      } else {
+        next(err);
+      }
+    });
+  };
+
+export function createStudioApp() {
+  const app = express();
+  app.use(express.json({ limit: '15mb' }));
+
+  const apiRouter = express.Router();
+
+  const getAuthUser = async (req: express.Request): Promise<{ user: StoredUser; vault: VaultData } | null> => {
+    const auth = req.headers.authorization || '';
+    const m = auth.match(/^Bearer\s+(.+)$/i);
+    if (!m) return null;
+    const vault = await loadVault();
+    const sess = verifySession(m[1], getSessionSecret(vault));
+    if (!sess) return null;
+    const u = vault.users.find((x) => x.id === sess.uid);
+    if (!u || u.status !== 'active') return null;
+    return { user: u, vault };
+  };
+
+  const requireAuth = wrap(async (req, res, next) => {
+    const resolved = await getAuthUser(req);
+    if (!resolved) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    (req as express.Request & { authUser: StoredUser; authVault: VaultData }).authUser = resolved.user;
+    (req as express.Request & { authUser: StoredUser; authVault: VaultData }).authVault = resolved.vault;
+    next();
+  });
+
+  const requireAdmin = wrap(async (req, res, next) => {
+    const resolved = await getAuthUser(req);
+    if (!resolved) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (resolved.user.role !== 'admin') {
+      res.status(403).json({ error: 'Admin access required.' });
+      return;
+    }
+    (req as express.Request & { authUser: StoredUser; authVault: VaultData }).authUser = resolved.user;
+    (req as express.Request & { authUser: StoredUser; authVault: VaultData }).authVault = resolved.vault;
+    next();
+  });
+
+  apiRouter.get('/health', (_req, res) => {
+    res.json({ ok: true, storage: isNetlifyBlobsAvailable() ? 'netlify-blobs' : 'local-disk' });
+  });
+
+  apiRouter.get(
+    '/auth/status',
+    wrap(async (_req, res) => {
+      const vault = await loadVault();
+      const hasAdmin = vault.users.some((u) => u.role === 'admin' && u.status === 'active');
+      const envAdminConfigured = !!(process.env.ADMIN_PASSCODE || '').trim();
+      res.json({ hasAdmin, envAdminConfigured });
+    })
+  );
+
+  apiRouter.post(
+    '/auth/claim-admin',
+    wrap(async (req, res) => {
+      const vault = await loadVault();
+      const hasAdmin = vault.users.some((u) => u.role === 'admin' && u.status === 'active');
+      const envPass = (process.env.ADMIN_PASSCODE || '').trim();
+      if (hasAdmin || envPass) {
+        res.status(403).json({ error: 'Admin account is already configured.' });
+        return;
+      }
+      const name = String(req.body?.name || '').trim() || 'Megathil Admin';
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      const pin = String(req.body?.pin || '').trim();
+      if (!email || !email.includes('@')) {
+        res.status(400).json({ error: 'Valid admin email is required.' });
+        return;
+      }
+      if (pin.length < 4) {
+        res.status(400).json({ error: 'PIN / passcode must be at least 4 characters.' });
+        return;
+      }
+      const { salt, hash } = hashPin(pin);
+      const admin: StoredUser = {
+        id: `usr-${crypto.randomUUID()}`,
+        name,
+        email,
+        role: 'admin',
+        status: 'active',
+        pinSalt: salt,
+        pinHash: hash,
+        createdAt: new Date().toISOString(),
+      };
+      vault.users.push(admin);
+      await saveVault(vault);
+      const token = signSession(admin, getSessionSecret(vault));
+      res.json({ token, user: sanitizeUser(admin) });
+    })
+  );
+
+  apiRouter.post(
+    '/auth/manager-signup',
+    wrap(async (req, res) => {
+      const name = String(req.body?.name || '').trim();
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      const pin = String(req.body?.pin || '').trim();
+      if (!name || !email.includes('@')) {
+        res.status(400).json({ error: 'Name and valid email are required.' });
+        return;
+      }
+      if (!/^[0-9A-Za-z]{4,16}$/.test(pin)) {
+        res.status(400).json({ error: 'PIN must be 4-16 alphanumeric characters.' });
+        return;
+      }
+      const vault = await loadVault();
+      if (vault.users.some((u) => u.email === email)) {
+        res.status(409).json({ error: 'An account with this email already exists.' });
+        return;
+      }
+      const { salt, hash } = hashPin(pin);
+      const mgr: StoredUser = {
+        id: `usr-${crypto.randomUUID()}`,
+        name,
+        email,
+        role: 'manager',
+        status: 'pending',
+        pinSalt: salt,
+        pinHash: hash,
+        createdAt: new Date().toISOString(),
+      };
+      vault.users.push(mgr);
+      await saveVault(vault);
+      res.json({
+        ok: true,
+        message: 'Sign-up submitted. Ask your Admin to approve your Certificate Manager PIN in Admin -> Team Access.',
+      });
+    })
+  );
+
+  apiRouter.post(
+    '/auth/login',
+    wrap(async (req, res) => {
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      const pin = String(req.body?.pin || '').trim();
+      const vault = await loadVault();
+      const envPass = (process.env.ADMIN_PASSCODE || '').trim();
+      const secret = getSessionSecret(vault);
+
+      let user = vault.users.find((u) => u.email === email);
+
+      if (envPass && pin === envPass && (!user || user.role === 'admin')) {
+        if (!user) {
+          const { salt, hash } = hashPin(pin);
+          user = {
+            id: `usr-env-admin`,
+            name: 'Megathil Admin',
+            email: email || 'admin@megathil.com',
+            role: 'admin',
+            status: 'active',
+            pinSalt: salt,
+            pinHash: hash,
+            createdAt: new Date().toISOString(),
+          };
+          vault.users.push(user);
+          await saveVault(vault);
+        }
+        res.json({ token: signSession(user, secret), user: sanitizeUser(user) });
+        return;
+      }
+
+      if (!user || !verifyPin(pin, user.pinSalt, user.pinHash)) {
+        res.status(401).json({ error: 'Invalid email or PIN.' });
+        return;
+      }
+      if (user.status === 'pending') {
+        res.status(403).json({ error: 'Your Certificate Manager account is awaiting Admin approval.' });
+        return;
+      }
+      if (user.status === 'disabled') {
+        res.status(403).json({ error: 'This account has been disabled by the Admin.' });
+        return;
+      }
+      res.json({ token: signSession(user, secret), user: sanitizeUser(user) });
+    })
+  );
+
+  apiRouter.get('/auth/me', requireAuth, (req, res) => {
+    const u = (req as express.Request & { authUser: StoredUser }).authUser;
+    res.json({ user: sanitizeUser(u) });
+  });
+
+  apiRouter.get('/site/public-settings', requireAuth, (req, res) => {
+    const vault = (req as express.Request & { authVault: VaultData }).authVault;
+    res.json({
+      orgName: vault.config.orgName,
+      baseUrl: vault.config.baseUrl,
+      headline: vault.config.headline,
+      footer: vault.config.footer,
+      allowedPublicFields: vault.config.allowedPublicFields,
+      allowDownloads: vault.config.allowDownloads,
+    });
+  });
+
+  apiRouter.get('/templates', requireAuth, (req, res) => {
+    const vault = (req as express.Request & { authVault: VaultData }).authVault;
+    res.json({ templates: vault.templates });
+  });
+
+  apiRouter.post(
+    '/templates',
+    requireAuth,
+    wrap(async (req, res) => {
+      const tpl = req.body?.template as Record<string, unknown>;
+      if (!tpl || typeof tpl.id !== 'string' || !Array.isArray(tpl.els)) {
+        res.status(400).json({ error: 'Invalid template object.' });
+        return;
+      }
+      const vault = await loadVault();
+      const idx = vault.templates.findIndex((t) => t.id === tpl.id);
+      if (idx >= 0) vault.templates[idx] = tpl;
+      else vault.templates.push(tpl);
+      await saveVault(vault);
+
+      let sheetSynced = false;
+      try {
+        const sres = await pushTemplateToGoogleSheet(vault, tpl);
+        sheetSynced = !!sres.ok;
+      } catch {
+        // Optional live template push
+      }
+      res.json({ ok: true, sheetSynced });
+    })
+  );
+
+  apiRouter.get('/batches', requireAuth, (req, res) => {
+    const u = (req as express.Request & { authUser: StoredUser }).authUser;
+    const vault = (req as express.Request & { authVault: VaultData }).authVault;
+    const list =
+      u.role === 'admin'
+        ? vault.batches
+        : vault.batches.filter((b) => b.createdById === u.id);
+    res.json({ batches: list });
+  });
+
+  apiRouter.post(
+    '/batches/sign',
+    requireAuth,
+    wrap(async (req, res) => {
+      const u = (req as express.Request & { authUser: StoredUser }).authUser;
+      const rows = Array.isArray(req.body?.rows) ? (req.body.rows as Record<string, string>[]) : [];
+      const reqTemplate = req.body?.template as Record<string, unknown> | undefined;
+      const templateId = String(reqTemplate?.id || req.body?.templateId || 'megathil');
+      const templateName = String(reqTemplate?.name || req.body?.templateName || 'Megathil Certificate');
+      const title = String(req.body?.title || `Batch ${new Date().toISOString().slice(0, 10)}`);
+      const idPrefix = String(req.body?.idPrefix || 'MGT-2026');
+      const suffixLen = Number(req.body?.suffixLen ?? 6);
+      const issuedAt = String(req.body?.issuedAt || new Date().toISOString().slice(0, 10));
+      const qrMode = req.body?.qrMode === 'embedded' ? 'embedded' : 'short';
+      const autoSync = req.body?.autoSync !== false;
+
+      if (!rows.length || rows.length > 2000) {
+        res.status(400).json({ error: 'Provide between 1 and 2000 student rows.' });
+        return;
+      }
+
+      const vault = await loadVault();
+
+      if (reqTemplate && typeof reqTemplate.id === 'string' && Array.isArray(reqTemplate.els)) {
+        const tIdx = vault.templates.findIndex((t) => t.id === reqTemplate.id);
+        if (tIdx >= 0) vault.templates[tIdx] = reqTemplate;
+        else vault.templates.push(reqTemplate);
+      }
+
+      const usedIds = new Set<string>();
+      const records: StoredRecord[] = rows.map((r, idx) => {
+        let cid = String(r['Certificate ID'] || '').trim();
+        if (!cid || usedIds.has(cid)) {
+          cid = generateCertId(idPrefix, idx, suffixLen);
+        }
+        usedIds.add(cid);
+        return signRecordServer(vault, {
+          row: r,
+          templateId,
+          issuedAt: String(r['Issued Date'] || issuedAt),
+          id: cid,
+          qrMode,
+        });
+      });
+
+      const batch: StoredBatch = {
+        id: `batch-${Date.now()}`,
+        title,
+        templateId,
+        templateName,
+        createdById: u.id,
+        createdByName: u.name,
+        createdByEmail: u.email,
+        createdAt: new Date().toISOString(),
+        count: records.length,
+        syncedToSheet: false,
+        records,
+      };
+
+      let sheetMessage: string | undefined;
+      if (autoSync) {
+        const gsConfigured = !!(
+          (vault.config.googleScriptUrl || process.env.GOOGLE_SCRIPT_URL || '').trim() &&
+          (vault.config.googleAdminKey || process.env.GOOGLE_ADMIN_KEY || '').trim()
+        );
+        if (!gsConfigured) {
+          sheetMessage = `Generated ${records.length} certificate(s). Connect Google Sheet in Admin to enable auto-upload.`;
+        } else {
+          try {
+            const tpl =
+              vault.templates.find((t) => t.id === templateId) ||
+              (reqTemplate && typeof reqTemplate.id === 'string' ? reqTemplate : undefined);
+            const sres = await pushToGoogleSheet(vault, records, tpl, false);
+            if (sres.ok) {
+              batch.syncedToSheet = true;
+              batch.syncedAt = new Date().toISOString();
+              sheetMessage = `Generated ${records.length} certificate(s) and synced with template to Google Sheet (live on verify portal).`;
+            } else if (sres.duplicateCount && sres.duplicateCount > 0) {
+              sheetMessage = `Generated ${records.length} certificate(s), but auto-upload stopped to protect ${sres.duplicateCount} existing Certificate ID(s) in Google Sheet. Admin confirmation is required to overwrite.`;
+            } else {
+              sheetMessage = `Generated ${records.length} certificate(s). Google Sheet sync paused: ${sres.error || 'please retry from Admin.'}`;
+            }
+          } catch {
+            sheetMessage = `Generated ${records.length} certificate(s). Could not reach Google Sheet right now; retry sync from Admin.`;
+          }
+        }
+      }
+
+      vault.batches.unshift(batch);
+      await saveVault(vault);
+      res.json({ batch, sheetMessage });
+    })
+  );
+
+  // -------- ADMIN-ONLY ENDPOINTS --------
+  apiRouter.get('/admin/config', requireAdmin, (req, res) => {
+    const vault = (req as express.Request & { authVault: VaultData }).authVault;
+    const gsUrl = vault.config.googleScriptUrl || process.env.GOOGLE_SCRIPT_URL || '';
+    const gsKey = vault.config.googleAdminKey || process.env.GOOGLE_ADMIN_KEY || '';
+    const nfSite = vault.config.netlifySiteId || process.env.NETLIFY_SITE_ID || '';
+    const nfTok = vault.config.netlifyAuthToken || process.env.NETLIFY_AUTH_TOKEN || '';
+
+    res.json({
+      orgName: vault.config.orgName,
+      baseUrl: vault.config.baseUrl,
+      headline: vault.config.headline,
+      footer: vault.config.footer,
+      allowedPublicFields: vault.config.allowedPublicFields,
+      allowDownloads: vault.config.allowDownloads,
+      sheetUrlConfigured: !!(gsUrl && gsKey),
+      sheetApiUrlMask: gsUrl ? `${gsUrl.slice(0, 42)}...` : '',
+      netlifyConfigured: !!(nfSite && nfTok),
+      netlifySiteIdMask: nfSite ? `${nfSite.slice(0, 8)}...` : '',
+      keyId: vault.signingKey.keyId,
+      publicKeyB64: vault.signingKey.publicKeyB64,
+      keyCreatedAt: vault.signingKey.createdAt,
+      webhookUrl: vault.config.webhookUrl,
+    });
+  });
+
+  apiRouter.put(
+    '/admin/config',
+    requireAdmin,
+    wrap(async (req, res) => {
+      const vault = await loadVault();
+      const b = req.body || {};
+      if (typeof b.orgName === 'string') vault.config.orgName = b.orgName.trim() || vault.config.orgName;
+      if (typeof b.baseUrl === 'string') vault.config.baseUrl = b.baseUrl.trim() || vault.config.baseUrl;
+      if (typeof b.headline === 'string') vault.config.headline = b.headline.trim();
+      if (typeof b.footer === 'string') vault.config.footer = b.footer.trim();
+      if (Array.isArray(b.allowedPublicFields)) {
+        vault.config.allowedPublicFields = b.allowedPublicFields.map((x: unknown) => String(x));
+      }
+      if (typeof b.allowDownloads === 'boolean') vault.config.allowDownloads = b.allowDownloads;
+      if (typeof b.googleScriptUrl === 'string' && b.googleScriptUrl.trim()) {
+        vault.config.googleScriptUrl = b.googleScriptUrl.trim();
+      }
+      if (typeof b.googleAdminKey === 'string' && b.googleAdminKey.trim()) {
+        vault.config.googleAdminKey = b.googleAdminKey.trim();
+      }
+      if (typeof b.netlifySiteId === 'string' && b.netlifySiteId.trim()) {
+        vault.config.netlifySiteId = b.netlifySiteId.trim();
+      }
+      if (typeof b.netlifyAuthToken === 'string' && b.netlifyAuthToken.trim()) {
+        vault.config.netlifyAuthToken = b.netlifyAuthToken.trim();
+      }
+      if (typeof b.webhookUrl === 'string') vault.config.webhookUrl = b.webhookUrl.trim();
+      await saveVault(vault);
+      res.json({ ok: true });
+    })
+  );
+
+  apiRouter.post(
+    '/admin/keys/rotate',
+    requireAdmin,
+    wrap(async (_req, res) => {
+      const vault = await loadVault();
+      vault.signingKey = createEd25519Key();
+      await saveVault(vault);
+      res.json({
+        keyId: vault.signingKey.keyId,
+        publicKeyB64: vault.signingKey.publicKeyB64,
+        keyCreatedAt: vault.signingKey.createdAt,
+      });
+    })
+  );
+
+  apiRouter.get('/admin/apps-script', requireAdmin, (req, res) => {
+    const vault = (req as express.Request & { authVault: VaultData }).authVault;
+    res.json({ code: buildAppsScriptForVault(vault) });
+  });
+
+  apiRouter.get('/admin/managers', requireAdmin, (req, res) => {
+    const vault = (req as express.Request & { authVault: VaultData }).authVault;
+    res.json({
+      users: vault.users.filter((u) => u.role === 'manager').map(sanitizeUser),
+    });
+  });
+
+  apiRouter.post(
+    '/admin/managers',
+    requireAdmin,
+    wrap(async (req, res) => {
+      const name = String(req.body?.name || '').trim();
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      const pin = String(req.body?.pin || '').trim();
+      if (!name || !email.includes('@') || pin.length < 4) {
+        res.status(400).json({ error: 'Name, valid email, and 4+ char PIN are required.' });
+        return;
+      }
+      const vault = await loadVault();
+      if (vault.users.some((u) => u.email === email)) {
+        res.status(409).json({ error: 'User with this email already exists.' });
+        return;
+      }
+      const { salt, hash } = hashPin(pin);
+      const mgr: StoredUser = {
+        id: `usr-${crypto.randomUUID()}`,
+        name,
+        email,
+        role: 'manager',
+        status: 'active',
+        pinSalt: salt,
+        pinHash: hash,
+        createdAt: new Date().toISOString(),
+      };
+      vault.users.push(mgr);
+      await saveVault(vault);
+      res.json({ user: sanitizeUser(mgr) });
+    })
+  );
+
+  apiRouter.patch(
+    '/admin/managers/:id',
+    requireAdmin,
+    wrap(async (req, res) => {
+      const vault = await loadVault();
+      const mgr = vault.users.find((u) => u.id === req.params.id && u.role === 'manager');
+      if (!mgr) {
+        res.status(404).json({ error: 'Manager not found.' });
+        return;
+      }
+      if (req.body?.status === 'active' || req.body?.status === 'disabled') {
+        mgr.status = req.body.status;
+      }
+      if (typeof req.body?.pin === 'string' && req.body.pin.trim().length >= 4) {
+        const { salt, hash } = hashPin(req.body.pin.trim());
+        mgr.pinSalt = salt;
+        mgr.pinHash = hash;
+      }
+      await saveVault(vault);
+      res.json({ user: sanitizeUser(mgr) });
+    })
+  );
+
+  apiRouter.delete(
+    '/admin/managers/:id',
+    requireAdmin,
+    wrap(async (req, res) => {
+      const vault = await loadVault();
+      vault.users = vault.users.filter((u) => !(u.id === req.params.id && u.role === 'manager'));
+      await saveVault(vault);
+      res.json({ ok: true });
+    })
+  );
+
+  apiRouter.post(
+    '/admin/sheet/ping',
+    requireAdmin,
+    wrap(async (req, res) => {
+      const vault = (req as express.Request & { authVault: VaultData }).authVault;
+      const url = (vault.config.googleScriptUrl || process.env.GOOGLE_SCRIPT_URL || '').trim();
+      const key = (vault.config.googleAdminKey || process.env.GOOGLE_ADMIN_KEY || '').trim();
+      if (!url || !key) {
+        res.status(400).json({ error: 'Configure Google Script URL and Admin Key first.' });
+        return;
+      }
+      try {
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ action: 'ping', key }),
+        });
+        res.json(await resp.json());
+      } catch (err) {
+        res.status(502).json({ error: err instanceof Error ? err.message : 'Apps Script unreachable.' });
+      }
+    })
+  );
+
+  apiRouter.post(
+    '/admin/sheet/tabs',
+    requireAdmin,
+    wrap(async (req, res) => {
+      const vault = (req as express.Request & { authVault: VaultData }).authVault;
+      const url = (vault.config.googleScriptUrl || process.env.GOOGLE_SCRIPT_URL || '').trim();
+      const key = (vault.config.googleAdminKey || process.env.GOOGLE_ADMIN_KEY || '').trim();
+      if (!url || !key) {
+        res.status(400).json({ error: 'Configure Google Script URL and Admin Key first.' });
+        return;
+      }
+      try {
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ action: 'list_tabs', key }),
+        });
+        res.json(await resp.json());
+      } catch (err) {
+        res.status(502).json({ error: err instanceof Error ? err.message : 'Could not fetch sheet tabs.' });
+      }
+    })
+  );
+
+  apiRouter.post(
+    '/admin/sheet/pull',
+    requireAdmin,
+    wrap(async (req, res) => {
+      const vault = (req as express.Request & { authVault: VaultData }).authVault;
+      const url = (vault.config.googleScriptUrl || process.env.GOOGLE_SCRIPT_URL || '').trim();
+      const key = (vault.config.googleAdminKey || process.env.GOOGLE_ADMIN_KEY || '').trim();
+      if (!url || !key) {
+        res.status(400).json({ error: 'Configure Google Script URL and Admin Key first.' });
+        return;
+      }
+      try {
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ action: 'read_sheet', key, tab: String(req.body?.tab || '') }),
+        });
+        res.json(await resp.json());
+      } catch (err) {
+        res.status(502).json({ error: err instanceof Error ? err.message : 'Could not read sheet data.' });
+      }
+    })
+  );
+
+  apiRouter.post(
+    '/admin/sheet/import-to-vault',
+    requireAdmin,
+    wrap(async (req, res) => {
+      const u = (req as express.Request & { authUser: StoredUser }).authUser;
+      const vault = await loadVault();
+      const url = (vault.config.googleScriptUrl || process.env.GOOGLE_SCRIPT_URL || '').trim();
+      const key = (vault.config.googleAdminKey || process.env.GOOGLE_ADMIN_KEY || '').trim();
+      if (!url || !key) {
+        res.status(400).json({ error: 'Configure Google Script URL and Admin Key first.' });
+        return;
+      }
+
+      const requestedTab = String(req.body?.tab || 'Certificates');
+      const fallbackTemplateId = String(req.body?.templateId || 'megathil');
+      const defaultIssuedAt = String(req.body?.defaultIssuedAt || new Date().toISOString().slice(0, 10));
+      const writeTokensBack = req.body?.writeTokensBack === true;
+
+      try {
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ action: 'read_sheet', key, tab: requestedTab }),
+        });
+        const pulled = (await resp.json()) as {
+          ok?: boolean;
+          tab?: string;
+          headers?: string[];
+          rows?: Record<string, unknown>[];
+          error?: string;
+        };
+        if (!pulled.ok) {
+          res.status(502).json({
+            error:
+              pulled.error ||
+              'Could not read sheet rows. Ensure Code.gs v5 is saved & re-deployed in your Google Sheet Apps Script.',
+          });
+          return;
+        }
+
+        const tab = pulled.tab || requestedTab;
+        const sheetRows = Array.isArray(pulled.rows) ? pulled.rows : [];
+        const importedRecords: StoredRecord[] = [];
+        const seenIds = new Set<string>();
+
+        sheetRows.forEach((rawRow, idx) => {
+          let parsedJson: Record<string, unknown> = {};
+          const jsonText = String(rawRow['Public JSON'] || rawRow['Data'] || '').trim();
+          if (jsonText.startsWith('{')) {
+            try {
+              parsedJson = JSON.parse(jsonText) as Record<string, unknown>;
+            } catch {
+              // ignore
+            }
+          }
+
+          const mergedFields: Record<string, string> = {};
+          Object.entries(parsedJson).forEach(([k, v]) => {
+            if (v != null && String(v).trim() !== '') mergedFields[k] = String(v).trim();
+          });
+          Object.entries(rawRow).forEach(([k, v]) => {
+            if (
+              k.startsWith('_') ||
+              [
+                'Slug',
+                'Certificate ID',
+                'Cert ID',
+                'Status',
+                'Template',
+                'Issued',
+                'Issued At',
+                'Issued Date',
+                'Data',
+                'Public JSON',
+                'Verify URL',
+                'Signature Token',
+                'Updated At',
+              ].includes(k)
+            ) {
+              return;
+            }
+            if (v != null && String(v).trim() !== '') mergedFields[k] = String(v).trim();
+          });
+
+          let certId = String(
+            rawRow['Certificate ID'] || rawRow['Cert ID'] || rawRow['Slug'] || ''
+          ).trim();
+          if (!certId) {
+            if (!Object.keys(mergedFields).length) return;
+            certId = generateCertId('MGT-2026', idx, 6);
+          }
+          if (seenIds.has(slugifyId(certId))) return;
+          seenIds.add(slugifyId(certId));
+
+          const tplId = String(rawRow['Template'] || fallbackTemplateId).trim() || fallbackTemplateId;
+          const issuedAt =
+            String(
+              rawRow['Issued'] ||
+                rawRow['Issued At'] ||
+                rawRow['Issued Date'] ||
+                mergedFields['Issued Date'] ||
+                defaultIssuedAt
+            ).trim() || defaultIssuedAt;
+          const rawStatus = String(rawRow['Status'] || 'valid').trim().toLowerCase();
+          const status: 'valid' | 'revoked' = rawStatus === 'revoked' ? 'revoked' : 'valid';
+
+          const rec = signRecordServer(vault, {
+            id: certId,
+            templateId: tplId,
+            issuedAt,
+            qrMode: 'short',
+            status,
+            preserveAllFields: true,
+            row: {
+              ...mergedFields,
+              'Issued Date': issuedAt,
+            },
+          });
+          importedRecords.push(rec);
+        });
+
+        const batchId = `sheet-import-${tab.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+        const existingIdx = vault.batches.findIndex((b) => b.id === batchId);
+        const batchObj: StoredBatch = {
+          id: batchId,
+          title: `Google Sheet Import: ${tab}`,
+          templateId: importedRecords[0]?.templateId || fallbackTemplateId,
+          templateName: importedRecords[0]?.templateId || fallbackTemplateId,
+          createdById: u.id,
+          createdByName: u.name,
+          createdByEmail: u.email,
+          createdAt: new Date().toISOString(),
+          count: importedRecords.length,
+          syncedToSheet: true,
+          syncedAt: new Date().toISOString(),
+          records: importedRecords,
+        };
+        if (existingIdx >= 0) vault.batches[existingIdx] = batchObj;
+        else vault.batches.unshift(batchObj);
+        await saveVault(vault);
+
+        let writtenBack = 0;
+        if (writeTokensBack && importedRecords.length) {
+          const upserts = sheetRows.map((rawRow, idx) => {
+            const cid = String(rawRow['Certificate ID'] || rawRow['Cert ID'] || rawRow['Slug'] || '').trim();
+            const rec =
+              importedRecords.find((x) => x.slug === slugifyId(cid)) || importedRecords[idx];
+            if (!rec) return rawRow;
+            return {
+              ...rawRow,
+              'Verify URL': rec.verifyUrl,
+              'Signature Token': rec.token,
+              'Updated At': new Date().toISOString(),
+            };
+          });
+          const hdrs = [...(pulled.headers || [])];
+          ['Verify URL', 'Signature Token', 'Updated At'].forEach((h) => {
+            if (!hdrs.includes(h)) hdrs.push(h);
+          });
+          const writeRes = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({
+              action: 'sync_edit',
+              key,
+              tab,
+              headers: hdrs,
+              upserts,
+              deletes: [],
+            }),
+          });
+          const writeJson = (await writeRes.json()) as { ok?: boolean; updated?: number };
+          if (writeJson.ok) writtenBack = writeJson.updated || importedRecords.length;
+        }
+
+        res.json({
+          ok: true,
+          tab,
+          importedCount: importedRecords.length,
+          writtenBack,
+          batchId,
+        });
+      } catch (err) {
+        res.status(502).json({
+          error: err instanceof Error ? err.message : 'Failed to import existing Google Sheet.',
+        });
+      }
+    })
+  );
+
+  apiRouter.post(
+    '/admin/sheet/save-edits',
+    requireAdmin,
+    wrap(async (req, res) => {
+      const u = (req as express.Request & { authUser: StoredUser }).authUser;
+      const vault = await loadVault();
+      const url = (vault.config.googleScriptUrl || process.env.GOOGLE_SCRIPT_URL || '').trim();
+      const key = (vault.config.googleAdminKey || process.env.GOOGLE_ADMIN_KEY || '').trim();
+      if (!url || !key) {
+        res.status(400).json({ error: 'Configure Google Script URL and Admin Key first.' });
+        return;
+      }
+
+      const tab = String(req.body?.tab || 'Certificates');
+      const headers: string[] = Array.isArray(req.body?.headers) ? [...req.body.headers] : [];
+      const rows: Record<string, unknown>[] = Array.isArray(req.body?.rows) ? req.body.rows : [];
+      const deletes: number[] = Array.isArray(req.body?.deletes) ? req.body.deletes : [];
+      const mapping = (req.body?.mapping || {}) as Record<string, string>;
+      const templateId = String(req.body?.templateId || 'megathil');
+      const signMissing = req.body?.signMissing !== false;
+      const defaultIssuedAt = String(req.body?.defaultIssuedAt || new Date().toISOString().slice(0, 10));
+
+      const idCol = mapping.certificateId || 'Certificate ID';
+      const nameCol = mapping.studentName || 'Student Name';
+      const deptCol = mapping.department || 'Department';
+      const yearCol = mapping.year || 'Year';
+      const progCol = mapping.program || 'Program';
+      const dateCol = mapping.issuedDate || 'Issued Date';
+      const statusCol = mapping.status || 'Status';
+
+      if (signMissing) {
+        ['Certificate ID', 'Status', 'Verify URL', 'Signature Token'].forEach((col) => {
+          if (col === 'Certificate ID' && idCol !== 'Certificate ID' && headers.includes(idCol)) return;
+          if (col === 'Status' && statusCol !== 'Status' && headers.includes(statusCol)) return;
+          if (!headers.includes(col)) headers.push(col);
+        });
+      }
+
+      const syncedRecords: StoredRecord[] = [];
+      const dirtyRows = rows.filter((r) => Boolean(r._dirty) || !r._rowNumber);
+      const upserts = dirtyRows.map((r, idx) => {
+        const copy: Record<string, unknown> = { ...r };
+        let prevJson: Record<string, unknown> = {};
+        const jsonColName = headers.includes('Public JSON')
+          ? 'Public JSON'
+          : headers.includes('Data')
+            ? 'Data'
+            : '';
+        if (jsonColName && typeof copy[jsonColName] === 'string' && String(copy[jsonColName]).trim().startsWith('{')) {
+          try {
+            prevJson = JSON.parse(String(copy[jsonColName])) as Record<string, unknown>;
+          } catch {
+            // ignore
+          }
+        }
+
+        const studentName = String(
+          copy[nameCol] || copy['Student Name'] || prevJson['Student Name'] || ''
+        ).trim();
+        const deptVal = String(copy[deptCol] || copy['Department'] || prevJson['Department'] || '').trim();
+        const yearVal = String(copy[yearCol] || copy['Year'] || prevJson['Year'] || '').trim();
+        const progVal = String(
+          copy[progCol] || copy['Program'] || prevJson['Program'] || 'Campus to Confidence'
+        ).trim();
+
+        let cid = String(copy[idCol] || copy['Certificate ID'] || copy['Slug'] || '').trim();
+        const rawStatus = String(copy[statusCol] || copy['Status'] || 'valid').trim().toLowerCase();
+        const status: 'valid' | 'revoked' = rawStatus === 'revoked' ? 'revoked' : 'valid';
+        const rowTpl = String(copy['Template'] || templateId).trim() || templateId;
+        const issuedAt =
+          String(
+            copy[dateCol] || copy['Issued Date'] || copy['Issued At'] || copy['Issued'] || prevJson['Issued Date'] || defaultIssuedAt
+          ).trim() || defaultIssuedAt;
+
+        const updatedJsonObj: Record<string, string> = {};
+        Object.entries(prevJson).forEach(([k, v]) => {
+          if (v != null && String(v).trim() !== '') updatedJsonObj[k] = String(v).trim();
+        });
+        if (studentName) updatedJsonObj['Student Name'] = studentName;
+        if (deptVal) updatedJsonObj['Department'] = deptVal;
+        if (yearVal) updatedJsonObj['Year'] = yearVal;
+        if (progVal) updatedJsonObj['Program'] = progVal;
+        if (issuedAt) updatedJsonObj['Issued Date'] = issuedAt;
+
+        if (jsonColName) {
+          copy[jsonColName] = JSON.stringify(updatedJsonObj);
+        }
+
+        if (signMissing && (studentName || cid)) {
+          if (!cid) {
+            cid = generateCertId('MGT-2026', idx, 6);
+            copy[idCol] = cid;
+          }
+          if (headers.includes('Slug') && !copy['Slug']) {
+            copy['Slug'] = slugifyId(cid);
+          }
+          const rec = signRecordServer(vault, {
+            id: cid,
+            templateId: rowTpl,
+            issuedAt,
+            qrMode: 'short',
+            status,
+            preserveAllFields: true,
+            row: updatedJsonObj,
+          });
+          copy['Verify URL'] = rec.verifyUrl;
+          copy['Signature Token'] = rec.token;
+          if (!copy[statusCol]) copy[statusCol] = status;
+          syncedRecords.push(rec);
+        }
+        return copy;
+      });
+
+      try {
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'sync_edit',
+            key,
+            tab,
+            headers,
+            upserts,
+            deletes,
+          }),
+        });
+        const gsResult = await resp.json();
+        if (!gsResult.ok) {
+          res.status(502).json(gsResult);
+          return;
+        }
+
+        if (syncedRecords.length) {
+          const batchId = `sheet-import-${tab.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+          const existingIdx = vault.batches.findIndex((b) => b.id === batchId);
+          const existingRecs = existingIdx >= 0 ? vault.batches[existingIdx].records : [];
+          const bySlug = new Map<string, StoredRecord>();
+          existingRecs.forEach((r) => bySlug.set(r.slug, r));
+          syncedRecords.forEach((r) => bySlug.set(r.slug, r));
+          const merged = Array.from(bySlug.values());
+          const batchObj: StoredBatch = {
+            id: batchId,
+            title: `Google Sheet: ${tab}`,
+            templateId,
+            templateName: templateId,
+            createdById: u.id,
+            createdByName: u.name,
+            createdByEmail: u.email,
+            createdAt: existingIdx >= 0 ? vault.batches[existingIdx].createdAt : new Date().toISOString(),
+            count: merged.length,
+            syncedToSheet: true,
+            syncedAt: new Date().toISOString(),
+            records: merged,
+          };
+          if (existingIdx >= 0) vault.batches[existingIdx] = batchObj;
+          else vault.batches.unshift(batchObj);
+          await saveVault(vault);
+        }
+
+        res.json({
+          ok: true,
+          ...gsResult,
+          syncedRecordsCount: syncedRecords.length,
+        });
+      } catch (err) {
+        res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to save edits to Google Sheet.' });
+      }
+    })
+  );
+
+  apiRouter.post(
+    '/admin/batches/:id/publish-sheet',
+    requireAdmin,
+    wrap(async (req, res) => {
+      const vault = await loadVault();
+      const batch = vault.batches.find((b) => b.id === req.params.id);
+      if (!batch) {
+        res.status(404).json({ error: 'Batch not found.' });
+        return;
+      }
+      try {
+        const overwrite = req.body?.overwrite === true;
+        const tpl = vault.templates.find((t) => t.id === batch.templateId);
+        const result = await pushToGoogleSheet(vault, batch.records, tpl, overwrite);
+        if (result.ok) {
+          batch.syncedToSheet = true;
+          batch.syncedAt = new Date().toISOString();
+          await saveVault(vault);
+        }
+        res.json(result);
+      } catch (err) {
+        res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to push batch.' });
+      }
+    })
+  );
+
+  apiRouter.post(
+    '/admin/certificates/:id/status',
+    requireAdmin,
+    wrap(async (req, res) => {
+      const nextStatus = req.body?.status === 'revoked' ? 'revoked' : 'valid';
+      const vault = await loadVault();
+      const rawId = String(req.params.id || '');
+      const targetSlug = slugifyId(rawId);
+      let updatedCount = 0;
+      vault.batches.forEach((b) => {
+        b.records.forEach((r) => {
+          if (r.slug === targetSlug) {
+            r.status = nextStatus;
+            updatedCount++;
+          }
+        });
+      });
+      await saveVault(vault);
+      let sheetSynced = false;
+      try {
+        const sr = await syncStatusToGoogleSheet(vault, [{ id: rawId, status: nextStatus }]);
+        sheetSynced = !!sr.ok;
+      } catch {
+        // ignore if sheet not configured yet
+      }
+      res.json({ ok: true, updatedCount, status: nextStatus, sheetSynced });
+    })
+  );
+
+  apiRouter.post(
+    '/admin/netlify-deploy-zip',
+    requireAdmin,
+    wrap(async (req, res) => {
+      const vault = (req as express.Request & { authVault: VaultData }).authVault;
+      const token = (vault.config.netlifyAuthToken || process.env.NETLIFY_AUTH_TOKEN || '').trim();
+      const siteId = (vault.config.netlifySiteId || process.env.NETLIFY_SITE_ID || '').trim();
+      const zipBase64 = String(req.body?.zipBase64 || '');
+      if (!token || !siteId) {
+        res.status(400).json({ error: 'Configure Netlify Site ID and Access Token in Admin Settings first.' });
+        return;
+      }
+      if (!zipBase64) {
+        res.status(400).json({ error: 'Missing ZIP archive payload.' });
+        return;
+      }
+      try {
+        const zipBuf = Buffer.from(zipBase64, 'base64');
+        const deployRes = await fetch(`https://api.netlify.com/api/v1/sites/${encodeURIComponent(siteId)}/deploys`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/zip',
+          },
+          body: zipBuf,
+        });
+        const json = (await deployRes.json()) as { id?: string; ssl_url?: string; error?: string };
+        if (!deployRes.ok) {
+          res.status(deployRes.status).json({ error: json.error || 'Netlify API deploy failed.' });
+          return;
+        }
+        res.json({ ok: true, deployId: json.id, url: json.ssl_url || vault.config.baseUrl });
+      } catch (err) {
+        res.status(502).json({ error: err instanceof Error ? err.message : 'Netlify upload error.' });
+      }
+    })
+  );
+
+  apiRouter.get('/admin/netlify-export-bundle', requireAdmin, (req, res) => {
+    const vault = (req as express.Request & { authVault: VaultData }).authVault;
+    const allRecords: StoredRecord[] = [];
+    const seen = new Set<string>();
+    vault.batches.forEach((b) => {
+      b.records.forEach((r) => {
+        if (!seen.has(r.slug)) {
+          seen.add(r.slug);
+          allRecords.push(r);
+        }
+      });
+    });
+    res.json({
+      site: {
+        orgName: vault.config.orgName,
+        baseUrl: vault.config.baseUrl,
+        headline: vault.config.headline,
+        footer: vault.config.footer,
+        allowDownloads: vault.config.allowDownloads,
+        sheetApiUrl: vault.config.googleScriptUrl,
+      },
+      publicKeyB64: vault.signingKey.publicKeyB64,
+      records: allRecords,
+    });
+  });
+
+  apiRouter.get('/admin/lms-keys', requireAdmin, (req, res) => {
+    const vault = (req as express.Request & { authVault: VaultData }).authVault;
+    res.json({
+      keys: vault.lmsApiKeys.map(({ keyHash: _omit, ...rest }) => {
+        void _omit;
+        return rest;
+      }),
+    });
+  });
+
+  apiRouter.post(
+    '/admin/lms-keys',
+    requireAdmin,
+    wrap(async (req, res) => {
+      const label = String(req.body?.label || '').trim() || 'Megathil LMS / Mobile App';
+      const rawKey = `mgt_live_${toBase64Url(crypto.randomBytes(24))}`;
+      const keyHash = crypto.createHash('sha256').update(rawKey).digest('hex');
+      const rec: StoredLmsKey = {
+        id: `key-${crypto.randomUUID()}`,
+        label,
+        prefix: rawKey.slice(0, 14) + '...',
+        keyHash,
+        createdAt: new Date().toISOString(),
+      };
+      const vault = await loadVault();
+      vault.lmsApiKeys.push(rec);
+      await saveVault(vault);
+      res.json({ apiKey: rawKey, info: { id: rec.id, label: rec.label, prefix: rec.prefix, createdAt: rec.createdAt } });
+    })
+  );
+
+  apiRouter.delete(
+    '/admin/lms-keys/:id',
+    requireAdmin,
+    wrap(async (req, res) => {
+      const vault = await loadVault();
+      vault.lmsApiKeys = vault.lmsApiKeys.filter((k) => k.id !== req.params.id);
+      await saveVault(vault);
+      res.json({ ok: true });
+    })
+  );
+
+  apiRouter.post(
+    '/public/verify',
+    wrap(async (req, res) => {
+      const query = String(req.body?.query || '').trim();
+      const vault = await loadVault();
+      const checkedAt = new Date().toLocaleString();
+      if (!query) {
+        res.status(400).json({ error: 'Enter a Certificate ID or signed verification URL.' });
+        return;
+      }
+
+      const tokenMatch =
+        query.match(/#p=([A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+)/) ||
+        query.match(/([A-Za-z0-9\-_]{16,}\.[A-Za-z0-9\-_]{40,})/);
+      if (tokenMatch) {
+        const [pB64, sB64] = tokenMatch[1].split('.');
+        try {
+          const pBytes = fromBase64Url(pB64);
+          const sBytes = fromBase64Url(sB64);
+          const pubBytes = fromBase64Url(vault.signingKey.publicKeyB64);
+          const validSig =
+            sBytes.length === 64 &&
+            pubBytes.length === 32 &&
+            nacl.sign.detached.verify(pBytes, sBytes, pubBytes);
+          const payload = JSON.parse(Buffer.from(pBytes).toString('utf8'));
+
+          if (!validSig) {
+            res.json({
+              valid: false,
+              status: 'tampered',
+              headline: 'Certificate verification failed',
+              detail: 'This credential payload was altered or does not match Megathil’s authentic signature.',
+              payload,
+              checkedAt,
+            });
+            return;
+          }
+
+          const slug = slugifyId(payload.id);
+          let isRevoked = false;
+          vault.batches.forEach((b) =>
+            b.records.forEach((r) => {
+              if (r.slug === slug && r.status === 'revoked') isRevoked = true;
+            })
+          );
+
+          if (isRevoked) {
+            res.json({
+              valid: false,
+              status: 'revoked',
+              headline: 'This certificate has been revoked',
+              detail: `Certificate ID ${payload.id} is no longer active.`,
+              payload,
+              checkedAt,
+            });
+            return;
+          }
+
+          res.json({
+            valid: true,
+            status: 'valid',
+            headline: `Digitally verified by ${vault.config.orgName}`,
+            detail: `Certificate ID ${payload.id} is genuine and active.`,
+            payload,
+            checkedAt,
+          });
+          return;
+        } catch {
+          res.json({
+            valid: false,
+            status: 'invalid_format',
+            headline: 'Unreadable verification code',
+            detail: 'The scanned link could not be decoded.',
+            checkedAt,
+          });
+          return;
+        }
+      }
+
+      let lookupId = query;
+      const idParamMatch = query.match(/[?&]id=([^&#]+)/i);
+      const hashIdMatch = !idParamMatch && query.match(/#([^/?&#][^&#]*)$/);
+      if (idParamMatch) {
+        try {
+          lookupId = decodeURIComponent(idParamMatch[1]).trim();
+        } catch {
+          lookupId = idParamMatch[1].trim();
+        }
+      } else if (hashIdMatch) {
+        try {
+          lookupId = decodeURIComponent(hashIdMatch[1]).trim();
+        } catch {
+          lookupId = hashIdMatch[1].trim();
+        }
+      } else {
+        lookupId = query.replace(/^#/, '').trim();
+      }
+
+      const slug = slugifyId(lookupId);
+      let found: StoredRecord | null = null;
+      for (const b of vault.batches) {
+        const m = b.records.find((r) => r.slug === slug);
+        if (m) {
+          found = m;
+          break;
+        }
+      }
+
+      const gsUrl = (vault.config.googleScriptUrl || process.env.GOOGLE_SCRIPT_URL || '').trim();
+      if (!found && gsUrl) {
+        try {
+          const gsRes = await fetch(`${gsUrl}?action=verify&id=${encodeURIComponent(lookupId)}`);
+          if (gsRes.ok) {
+            const gsData = (await gsRes.json()) as {
+              found?: boolean;
+              id?: string;
+              status?: string;
+              t?: string;
+              issued?: string;
+              verifyUrl?: string;
+              token?: string;
+              row?: Record<string, string>;
+            };
+            if (gsData.found) {
+              found = {
+                id: gsData.id || lookupId,
+                slug: slugifyId(gsData.id || lookupId),
+                row: gsData.row || {},
+                publicFields: gsData.row || {},
+                templateId: gsData.t || 'megathil',
+                issuedAt: gsData.issued || '',
+                token: gsData.token || '',
+                verifyUrl: gsData.verifyUrl || '',
+                status: String(gsData.status || 'valid').toLowerCase() === 'revoked' ? 'revoked' : 'valid',
+              };
+            }
+          }
+        } catch {
+          // ignore network fallback error
+        }
+      }
+
+      if (!found) {
+        res.json({
+          valid: false,
+          status: 'not_found',
+          headline: 'Certificate not found',
+          detail: `No certificate matching "${lookupId}" was found in our records.`,
+          checkedAt,
+        });
+        return;
+      }
+      if (found.status === 'revoked') {
+        res.json({
+          valid: false,
+          status: 'revoked',
+          headline: 'This certificate has been revoked',
+          detail: `Certificate ID ${found.id} is no longer valid.`,
+          payload: {
+            v: 1,
+            id: found.id,
+            t: found.templateId,
+            iss: found.issuedAt,
+            k: '',
+            d: found.publicFields,
+          },
+          checkedAt,
+        });
+        return;
+      }
+      res.json({
+        valid: true,
+        status: 'valid',
+        headline: `Digitally verified by ${vault.config.orgName}`,
+        detail: `Certificate ID ${found.id} is genuine and active.`,
+        payload: {
+          v: 1,
+          id: found.id,
+          t: found.templateId,
+          iss: found.issuedAt,
+          k: '',
+          d: found.publicFields,
+        },
+        checkedAt,
+      });
+    })
+  );
+
+  // -------- MEGATHIL MOBILE APP & LMS PORTAL REST API (/api/v1/...) --------
+  const requireLmsApiKey = wrap(async (req, res, next) => {
+    const raw = String(req.headers['x-api-key'] || '').trim();
+    if (!raw) {
+      res.status(401).json({ error: 'Missing x-api-key header.' });
+      return;
+    }
+    const hash = crypto.createHash('sha256').update(raw).digest('hex');
+    const vault = await loadVault();
+    const key = vault.lmsApiKeys.find((k) => k.keyHash === hash);
+    if (!key) {
+      res.status(403).json({ error: 'Invalid LMS / Mobile App API key.' });
+      return;
+    }
+    key.lastUsedAt = new Date().toISOString();
+    await saveVault(vault);
+    (req as express.Request & { authVault: VaultData }).authVault = vault;
+    next();
+  });
+
+  apiRouter.post(
+    '/v1/certificates/issue',
+    requireLmsApiKey,
+    wrap(async (req, res) => {
+      const b = req.body || {};
+      const studentName = String(b.studentName || b['Student Name'] || '').trim();
+      if (!studentName) {
+        res.status(400).json({ error: 'studentName is required.' });
+        return;
+      }
+      const vault = (req as express.Request & { authVault: VaultData }).authVault;
+      const templateId = String(b.templateId || 'megathil');
+      const issuedAt = String(b.issuedDate || new Date().toISOString().slice(0, 10));
+      const certId = String(b.certificateId || '').trim() || generateCertId('MGT-LMS', vault.batches.length, 6);
+
+      const rec = signRecordServer(vault, {
+        id: certId,
+        templateId,
+        issuedAt,
+        row: {
+          'Student Name': studentName,
+          Department: String(b.department || b.Department || ''),
+          Year: String(b.year || b.Year || ''),
+          Program: String(b.program || b.Program || 'Campus to Confidence'),
+          'Issued Date': issuedAt,
+        },
+      });
+
+      vault.batches.unshift({
+        id: `lms-${Date.now()}`,
+        title: `LMS Auto-Issue: ${studentName}`,
+        templateId,
+        templateName: templateId,
+        createdById: 'lms-api',
+        createdByName: 'Megathil LMS / Mobile API',
+        createdByEmail: 'api@megathil.com',
+        createdAt: new Date().toISOString(),
+        count: 1,
+        syncedToSheet: false,
+        records: [rec],
+      });
+
+      try {
+        const sres = await pushToGoogleSheet(vault, [rec], undefined);
+        if (sres.ok) {
+          vault.batches[0].syncedToSheet = true;
+          vault.batches[0].syncedAt = new Date().toISOString();
+        }
+      } catch {
+        // ignore sheet sync errors in API response
+      }
+      await saveVault(vault);
+
+      res.status(201).json({
+        ok: true,
+        certificateId: rec.id,
+        verifyUrl: rec.verifyUrl,
+        issuedAt: rec.issuedAt,
+        publicFields: rec.publicFields,
+        syncedToSheet: vault.batches[0].syncedToSheet,
+      });
+    })
+  );
+
+  apiRouter.get('/v1/certificates/:id', requireLmsApiKey, (req, res) => {
+    const slug = slugifyId(String(req.params.id || ''));
+    const vault = (req as express.Request & { authVault: VaultData }).authVault;
+    for (const b of vault.batches) {
+      const m = b.records.find((r) => r.slug === slug);
+      if (m) {
+        res.json({
+          found: true,
+          certificateId: m.id,
+          status: m.status,
+          templateId: m.templateId,
+          issuedAt: m.issuedAt,
+          verifyUrl: m.verifyUrl,
+          publicFields: m.publicFields,
+        });
+        return;
+      }
+    }
+    res.status(404).json({ found: false, error: 'Certificate not found.' });
+  });
+
+  // Mount under BOTH /api and /.netlify/functions/api for seamless local + Netlify routing
+  app.use('/api', apiRouter);
+  app.use('/.netlify/functions/api', apiRouter);
+
+  return app;
+}

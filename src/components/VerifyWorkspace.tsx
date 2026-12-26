@@ -8,47 +8,58 @@ import {
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
-import {
-  fromBase64Url,
-  slugifyId,
-  toBase64Url,
-  utf8Decode,
-  utf8Encode,
-  verifySignedToken,
-} from '../lib/crypto';
+import { fromBase64Url, toBase64Url, utf8Decode, utf8Encode } from '../lib/crypto';
 import { exportSinglePdf, renderCertificateCanvas } from '../lib/renderer';
 import type {
   CertTemplate,
   SignedCertificate,
-  SigningKeyBundle,
-  SiteConfig,
   StudentRow,
   VerificationResult,
 } from '../types/cert';
 
 interface VerifyWorkspaceProps {
+  authToken: string;
+  isAdmin: boolean;
   templates: CertTemplate[];
-  keyBundle: SigningKeyBundle;
-  siteConfig: SiteConfig;
   signedRecords: SignedCertificate[];
   initialRecord?: SignedCertificate | null;
-  onToggleRevoke: (id: string) => void;
+  baseUrl: string;
+  onStatusChanged: () => void;
 }
 
 export const VerifyWorkspace: React.FC<VerifyWorkspaceProps> = ({
+  authToken,
+  isAdmin,
   templates,
-  keyBundle,
-  siteConfig,
   signedRecords,
   initialRecord,
-  onToggleRevoke,
+  baseUrl,
+  onStatusChanged,
 }) => {
   const [queryInput, setQueryInput] = useState(
     initialRecord?.verifyUrl || signedRecords[0]?.verifyUrl || ''
   );
   const [result, setResult] = useState<VerificationResult | null>(null);
+  const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  const runVerification = async (raw: string) => {
+    const inp = raw.trim();
+    if (!inp) return;
+    setBusy(true);
+    try {
+      const res = await fetch('/api/public/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: inp }),
+      });
+      const data = (await res.json()) as VerificationResult;
+      setResult(data);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (initialRecord) {
@@ -61,103 +72,43 @@ export const VerifyWorkspace: React.FC<VerifyWorkspaceProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialRecord]);
 
-  // Re-evaluate if signedRecords revocation state changes
-  useEffect(() => {
-    if (queryInput.trim()) {
-      runVerification(queryInput);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signedRecords]);
-
-  const runVerification = (raw: string) => {
-    const inp = raw.trim();
-    if (!inp) return;
-
-    const revokedSlugs = new Set(
-      signedRecords.filter((r) => r.status === 'revoked').map((r) => r.slug)
-    );
-
-    // 1. Token / signed URL verification (Option 1 offline Ed25519)
-    if (inp.includes('.') && (inp.includes('#p=') || inp.length > 44)) {
-      const res = verifySignedToken(inp, keyBundle.publicKeyB64, keyBundle.keyId, revokedSlugs);
-      setResult(res);
-      return;
-    }
-
-    // 2. Fallback: Manual ID lookup against batch register (mirrors Netlify shard / Google Sheet lookup)
-    const slug = slugifyId(inp);
-    const match = signedRecords.find((r) => r.slug === slug);
-    const checkedAt = new Date().toLocaleString();
-    if (!match) {
-      setResult({
-        valid: false,
-        status: 'invalid_format',
-        headline: 'Certificate not found',
-        detail: `No record matching "${inp}" exists in the active register. Scan the signed QR code or verify the full Certificate ID.`,
-        checkedAt,
-      });
-      return;
-    }
-
-    if (match.status === 'revoked') {
-      setResult({
-        valid: false,
-        status: 'revoked',
-        headline: 'Certificate has been revoked',
-        detail: `Certificate ID ${match.id} is marked revoked in the review register.`,
-        payload: {
-          v: 1,
-          id: match.id,
-          t: match.templateId,
-          iss: match.issuedAt,
-          k: match.keyId,
-          d: match.publicFields,
-        },
-        keyMatched: true,
-        revocationCheckedVia: 'local',
-        checkedAt,
-      });
-      return;
-    }
-
-    setResult({
-      valid: true,
-      status: 'valid',
-      headline: `Verified in ${siteConfig.orgName} register`,
-      detail: `Certificate ID ${match.id} is active and matches Ed25519 key ${match.keyId}.`,
-      payload: {
-        v: 1,
-        id: match.id,
-        t: match.templateId,
-        iss: match.issuedAt,
-        k: match.keyId,
-        d: match.publicFields,
-      },
-      keyMatched: true,
-      revocationCheckedVia: 'local',
-      checkedAt,
-    });
-  };
-
   const simulateTamper = () => {
-    const source = queryInput.trim() || signedRecords[0]?.verifyUrl || '';
-    const m = source.match(/([A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+)/);
-    if (!m) return;
-    const [pB64, sigB64] = m[1].split('.');
+    const matched = signedRecords.find(
+      (r) => r.verifyUrl === queryInput.trim() || r.id === queryInput.trim()
+    ) || signedRecords[0];
+    if (!matched) return;
+    const [pB64, sigB64] = matched.token.split('.');
     try {
       const payload = JSON.parse(utf8Decode(fromBase64Url(pB64)));
       const origName = String(payload.d?.['Student Name'] || 'Student');
       payload.d = {
         ...payload.d,
-        'Student Name': origName.endsWith(' X') ? origName.slice(0, -2) : `${origName} (Altered)`,
+        'Student Name': origName.endsWith(' (Altered)')
+          ? origName.replace(' (Altered)', '')
+          : `${origName} (Altered)`,
       };
       const tamperedToken = `${toBase64Url(utf8Encode(JSON.stringify(payload)))}.${sigB64}`;
-      const tamperedUrl = `${siteConfig.baseUrl.replace(/\/+$/, '')}/#p=${tamperedToken}`;
+      const tamperedUrl = `${baseUrl.replace(/\/+$/, '')}/#p=${tamperedToken}`;
       setQueryInput(tamperedUrl);
       runVerification(tamperedUrl);
     } catch {
       // ignore
     }
+  };
+
+  const handleToggleRevoke = async () => {
+    if (!result?.payload?.id) return;
+    const nextStatus = result.status === 'revoked' ? 'valid' : 'revoked';
+    await fetch(`/api/admin/certificates/${encodeURIComponent(result.payload.id)}/status`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
+      body: JSON.stringify({ status: nextStatus }),
+    });
+    await runVerification(queryInput);
+    onStatusChanged();
   };
 
   const matchedTemplate =
@@ -178,7 +129,7 @@ export const VerifyWorkspace: React.FC<VerifyWorkspaceProps> = ({
     const draw = () => {
       if (cancelled) return;
       renderCertificateCanvas(cv, matchedTemplate, reconstructedRow, queryInput, {
-        scale: 0.75,
+        scale: 0.7,
       }).catch(() => {});
     };
     draw();
@@ -188,36 +139,19 @@ export const VerifyWorkspace: React.FC<VerifyWorkspaceProps> = ({
     };
   }, [result, matchedTemplate, reconstructedRow, queryInput]);
 
-  const handleDownloadPng = () => {
-    const cv = canvasRef.current;
-    if (!cv || !result?.payload) return;
-    const a = document.createElement('a');
-    a.href = cv.toDataURL('image/png');
-    a.download = `${result.payload.id}.png`;
-    a.click();
-  };
-
-  const handleCopyLink = () => {
-    navigator.clipboard?.writeText(queryInput);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1600);
-  };
-
   return (
     <div className="max-w-5xl mx-auto space-y-6">
-      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <h1 className="text-xl font-bold text-slate-900">
-              Live Verification Portal Simulator
-            </h1>
-            <p className="text-sm text-slate-600 mt-1">
-              Simulates the exact Netlify verification experience: offline Ed25519 signature verification + Google Sheet revocation check + live canvas rendering.
-            </p>
+      <section className="bg-white border border-slate-200 rounded-xl p-7 space-y-5">
+        <div className="space-y-1.5">
+          <div className="text-xs font-semibold text-amber-700">
+            Official Credential Verification Registry
           </div>
-          <span className="font-mono text-xs text-slate-600 whitespace-nowrap shrink-0">
-            Active Public Key: {keyBundle.keyId}
-          </span>
+          <h1 className="text-2xl font-bold text-slate-950 font-display">
+            Verify Official Megathil Credentials
+          </h1>
+          <p className="text-sm text-slate-600 max-w-2xl">
+            Live preview of your public <code className="font-mono">verify-megathil.netlify.app</code> website. Public keys remain hidden from visitors and verification runs silently against your signed register.
+          </p>
         </div>
 
         <form
@@ -225,20 +159,21 @@ export const VerifyWorkspace: React.FC<VerifyWorkspaceProps> = ({
             e.preventDefault();
             runVerification(queryInput);
           }}
-          className="flex flex-wrap gap-2"
+          className="flex flex-wrap gap-2 p-2 bg-slate-50 border border-slate-200 rounded-xl"
         >
           <input
             type="text"
             value={queryInput}
             onChange={(e) => setQueryInput(e.target.value)}
-            placeholder="Paste signed QR URL (#p=...) or enter Certificate ID..."
-            className="flex-1 min-w-[260px] px-3.5 py-2.5 border border-slate-300 rounded-lg font-mono text-xs"
+            placeholder="Enter Certificate ID (e.g. MGT-2026-0001-K7Q2M9) or scan URL..."
+            className="flex-1 min-w-[260px] px-3.5 py-2.5 bg-white border border-slate-200 rounded-lg font-mono text-xs"
           />
           <button
             type="submit"
-            className="px-4 py-2.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 whitespace-nowrap shrink-0"
+            disabled={busy}
+            className="px-5 py-2.5 rounded-lg bg-[#1b2a47] text-white text-xs font-semibold hover:bg-slate-900 disabled:opacity-50 whitespace-nowrap shrink-0"
           >
-            Verify Credential
+            {busy ? 'Checking...' : 'Verify Credential'}
           </button>
           <button
             type="button"
@@ -246,12 +181,12 @@ export const VerifyWorkspace: React.FC<VerifyWorkspaceProps> = ({
             disabled={!signedRecords.length}
             className="px-3.5 py-2.5 rounded-lg border border-red-200 text-red-700 bg-red-50/50 text-xs font-semibold hover:bg-red-50 disabled:opacity-40 whitespace-nowrap shrink-0"
           >
-            Simulate Tampered QR
+            Simulate Tamper Check
           </button>
         </form>
 
         {signedRecords.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="text-slate-500">Quick test student:</span>
             {signedRecords.slice(0, 5).map((rec) => (
               <button
@@ -299,13 +234,13 @@ export const VerifyWorkspace: React.FC<VerifyWorkspaceProps> = ({
               </div>
             </div>
 
-            {result.payload && signedRecords.some((r) => r.id === result.payload?.id) && (
+            {isAdmin && result.payload && (
               <button
                 type="button"
-                onClick={() => onToggleRevoke(result.payload!.id)}
+                onClick={handleToggleRevoke}
                 className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0"
               >
-                {result.status === 'revoked' ? 'Restore Valid Status' : 'Test Revocation'}
+                {result.status === 'revoked' ? 'Restore Valid Status' : 'Revoke Certificate'}
               </button>
             )}
           </div>
@@ -316,12 +251,6 @@ export const VerifyWorkspace: React.FC<VerifyWorkspaceProps> = ({
                 <dt className="text-xs text-slate-500">Certificate ID</dt>
                 <dd className="text-sm font-mono font-semibold text-slate-900 mt-0.5 tabular-nums">
                   {result.payload.id}
-                </dd>
-              </div>
-              <div className="pt-3">
-                <dt className="text-xs text-slate-500">Ed25519 Key ID</dt>
-                <dd className="text-sm font-mono font-semibold text-slate-900 mt-0.5">
-                  {result.payload.k}
                 </dd>
               </div>
               <div className="pt-3">
@@ -361,14 +290,21 @@ export const VerifyWorkspace: React.FC<VerifyWorkspaceProps> = ({
                         `${result.payload!.id}.pdf`
                       )
                     }
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#1b2a47] text-white text-xs font-semibold hover:bg-slate-900"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    Download PDF
+                    Download Official PDF
                   </button>
                   <button
                     type="button"
-                    onClick={handleDownloadPng}
+                    onClick={() => {
+                      const cv = canvasRef.current;
+                      if (!cv) return;
+                      const a = document.createElement('a');
+                      a.href = cv.toDataURL('image/png');
+                      a.download = `${result.payload!.id}.png`;
+                      a.click();
+                    }}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50"
                   >
                     <Download className="w-3.5 h-3.5" />
@@ -384,21 +320,53 @@ export const VerifyWorkspace: React.FC<VerifyWorkspaceProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={handleCopyLink}
+                    onClick={() => {
+                      navigator.clipboard?.writeText(queryInput);
+                      setCopied(true);
+                      setTimeout(() => setCopied(false), 1600);
+                    }}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50"
                   >
-                    {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                    {copied ? 'Link Copied' : 'Copy Verify URL'}
+                    {copied ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    {copied ? 'Link Copied' : 'Copy Verify Link'}
                   </button>
                 </div>
                 <span className="text-xs text-slate-500 tabular-nums">
-                  Checked {result.checkedAt}
+                  Verified {result.checkedAt}
                 </span>
               </div>
             </div>
           )}
         </section>
       )}
+
+      <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1.5">
+          <div className="text-xs font-mono font-semibold text-amber-700">01</div>
+          <h3 className="text-sm font-semibold text-slate-900">Tamper-Evident Signatures</h3>
+          <p className="text-xs text-slate-600">
+            Every certificate ID is paired with a digital signature verified silently against our registry.
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1.5">
+          <div className="text-xs font-mono font-semibold text-amber-700">02</div>
+          <h3 className="text-sm font-semibold text-slate-900">Clean Camera QR Scan</h3>
+          <p className="text-xs text-slate-600">
+            Short verification URLs create large, uncluttered QR modules for instant scanning on mobile cameras.
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1.5">
+          <div className="text-xs font-mono font-semibold text-amber-700">03</div>
+          <h3 className="text-sm font-semibold text-slate-900">Live Google Sheet Sync</h3>
+          <p className="text-xs text-slate-600">
+            Changes and revocations in your synced Google Sheet reflect immediately on the public site.
+          </p>
+        </div>
+      </section>
     </div>
   );
 };
