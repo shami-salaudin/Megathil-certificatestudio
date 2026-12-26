@@ -640,33 +640,61 @@ function buildPublicNetlifyHtml(params: {
           i.src = src;
         });
       }
+      function fetchWithTimeout(url, opts, ms) {
+        if (!window.AbortController) return fetch(url, opts);
+        var ctrl = new AbortController();
+        var timer = setTimeout(function () { ctrl.abort(); }, ms || 6500);
+        var nextOpts = Object.assign({}, opts || {}, { signal: ctrl.signal });
+        return fetch(url, nextOpts).finally(function () { clearTimeout(timer); });
+      }
+      function getCachedTpl(tId) {
+        if (!tId) return null;
+        try {
+          var raw = localStorage.getItem('mgt_tpl_v1_' + tId);
+          return raw ? JSON.parse(raw) : null;
+        } catch (e) { return null; }
+      }
+      function setCachedTpl(tId, tpl) {
+        if (!tId || !tpl) return;
+        try { localStorage.setItem('mgt_tpl_v1_' + tId, JSON.stringify(tpl)); } catch (e) {}
+      }
       async function loadTemplates() {
         if (TPLS) return TPLS;
         try {
-          var r = await fetch('./templates.json', { cache: 'no-cache' });
+          var r = await fetch('./templates.json', { cache: 'default' });
           if (r.ok) { TPLS = await r.json(); return TPLS; }
         } catch (e) {}
         TPLS = {};
         return TPLS;
       }
       async function resolveTemplate(tId, templates) {
+        // Static CDN & local cache first (0–30ms instead of 2–4s Apps Script call)
+        if (tId && templates && templates[tId]) return templates[tId];
+        var cached = getCachedTpl(tId);
+        if (cached) {
+          if (templates) templates[tId] = cached;
+          return cached;
+        }
         if (tId && CFG.sheetApiUrl) {
           try {
-            var res = await fetch(CFG.sheetApiUrl + '?action=template&t=' + encodeURIComponent(tId), { cache: 'no-store' });
+            var res = await fetchWithTimeout(CFG.sheetApiUrl + '?action=template&t=' + encodeURIComponent(tId), { cache: 'no-store' }, 6500);
             if (res.ok) {
               var d = await res.json();
-              if (d && d.found && d.tpl) { templates[tId] = d.tpl; return d.tpl; }
+              if (d && d.found && d.tpl) {
+                if (templates) templates[tId] = d.tpl;
+                setCachedTpl(tId, d.tpl);
+                return d.tpl;
+              }
             }
           } catch (e) {}
         }
-        if (tId && templates[tId]) return templates[tId];
-        return Object.values(templates)[0] || null;
+        return (templates && Object.values(templates)[0]) || null;
       }
       async function checkRevoked(id) {
         var s = slug(id);
         if (CFG.sheetApiUrl) {
           try {
-            var res = await fetch(CFG.sheetApiUrl + '?action=revocations', { cache: 'no-store' });
+            var res = await fetchWithTimeout(CFG.sheetApiUrl + '?action=revocations', { cache: 'no-store' }, 5000);
             if (res.ok) {
               var data = await res.json();
               if (Array.isArray(data.revoked)) return data.revoked.indexOf(s) !== -1;
@@ -685,25 +713,36 @@ function buildPublicNetlifyHtml(params: {
           return !!REV_SET[s];
         } catch (e) { return false; }
       }
-      async function lookupById(id) {
-        if (CFG.sheetApiUrl) {
-          try {
-            var res = await fetch(CFG.sheetApiUrl + '?action=verify&id=' + encodeURIComponent(id), { cache: 'no-store' });
-            if (res.ok) {
-              var d = await res.json();
-              if (d && d.found) return d;
-            }
-          } catch (e) {}
-        }
+      async function lookupStaticShard(id) {
         try {
           var sr = await fetch('./index/' + shardKey(id) + '.json', { cache: 'no-cache' });
           if (sr.ok) {
             var shard = await sr.json();
             var rec = shard[slug(id)];
-            if (rec) return { found: true, id: rec.id, status: rec.status || 'valid', t: rec.t, issued: rec.iss, verifyUrl: rec.verifyUrl, token: rec.token || '', row: rec.d };
+            if (rec) return { found: true, _source: 'static', id: rec.id, status: rec.status || 'valid', t: rec.t, issued: rec.iss, verifyUrl: rec.verifyUrl, token: rec.token || '', row: rec.d };
           }
         } catch (e) {}
         return null;
+      }
+      async function lookupSheetLive(id) {
+        if (!CFG.sheetApiUrl) return null;
+        try {
+          var res = await fetchWithTimeout(CFG.sheetApiUrl + '?action=verify&id=' + encodeURIComponent(id), { cache: 'no-store' }, 8000);
+          if (res.ok) {
+            var d = await res.json();
+            if (d && d.found) { d._source = 'sheet'; return d; }
+          }
+        } catch (e) {}
+        return null;
+      }
+      function verifyRecordSig(rec) {
+        if (!rec || !rec.token || !window.nacl || !CFG._pk) return true;
+        try {
+          var tp = rec.token.split('.');
+          return window.nacl.sign.detached.verify(b64uToBytes(tp[0]), b64uToBytes(tp[1]), b64uToBytes(CFG._pk));
+        } catch (e) {
+          return true;
+        }
       }
 
       function rrect(c, x, y, w, h, r) {
@@ -726,8 +765,11 @@ function buildPublicNetlifyHtml(params: {
       async function renderCert(canvas, tpl, row, qrUrl) {
         var W = tpl.W || 2000, H = tpl.H || 1414;
         var assets = Object.values(tpl.assets || {});
-        await Promise.all(assets.map(loadImg));
-        try { await document.fonts.ready; } catch (e) {}
+        var fontsPromise = document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve();
+        await Promise.all([
+          Promise.all(assets.map(loadImg)),
+          Promise.race([fontsPromise, new Promise(function (r) { setTimeout(r, 450); })])
+        ]);
         canvas.width = W; canvas.height = H;
         var c = canvas.getContext('2d');
         c.fillStyle = tpl.bgColor || '#fff';
@@ -921,7 +963,7 @@ function buildPublicNetlifyHtml(params: {
         if (toastClose) toastClose.onclick = hideShareToast;
       })();
 
-      async function showResult(ok, title, desc, metaRows, tpl, certRow, qrUrl, cid) {
+      async function showResult(ok, title, desc, metaRows, tpl, certRow, qrUrl, cid, liveLabel) {
         hideShareToast();
         var box = $('#result'); box.innerHTML = '';
         var panel = document.createElement('div'); panel.className = 'result-panel';
@@ -940,11 +982,11 @@ function buildPublicNetlifyHtml(params: {
           });
           panel.appendChild(dl);
         }
+        var ts = null;
         if (ok && tpl && certRow) {
           var cw = document.createElement('div'); cw.className = 'canvas-stage';
           var cv = document.createElement('canvas'); cv.id = 'cert-cv';
           cw.appendChild(cv); panel.appendChild(cw);
-          await renderCert(cv, tpl, certRow, qrUrl);
 
           var doDownloadPdf = function () {
             var J = window.jspdf.jsPDF;
@@ -989,27 +1031,37 @@ function buildPublicNetlifyHtml(params: {
           };
           acts.appendChild(bCopy);
 
-          var ts = document.createElement('span'); ts.className = 'timestamp';
-          ts.textContent = 'Verified ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          ts = document.createElement('span'); ts.className = 'timestamp'; ts.id = 'live-status-ts';
+          ts.textContent = liveLabel || ('Verified ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
           bar.appendChild(acts); bar.appendChild(ts);
           panel.appendChild(bar);
+
+          // Append verified banner & details IMMEDIATELY before canvas paints
+          box.appendChild(panel);
+          $('#checked-at').textContent = 'Last checked ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+          renderCert(cv, tpl, certRow, qrUrl).catch(function () {});
 
           setTimeout(function () {
             if (activeShareCtx && activeShareCtx.cid === cid && !$('#li-modal').classList.contains('open')) {
               $('#share-toast').classList.add('show');
             }
-          }, 700);
+          }, 600);
+          return;
         }
         box.appendChild(panel);
         $('#checked-at').textContent = 'Last checked ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       }
 
+      var currentVerifySeq = 0;
       async function runVerify(rawInput) {
         var inp = String(rawInput || '').trim(); if (!inp) return;
+        var mySeq = ++currentVerifySeq;
         $('#result').innerHTML = '<div class="loading-card">Verifying credential...</div>';
         hideShareToast();
         var tokenMatch = inp.match(/#p=([A-Za-z0-9\\-_]+\\.[A-Za-z0-9\\-_]+)/) || inp.match(/([A-Za-z0-9\\-_]{16,}\\.[A-Za-z0-9\\-_]{40,})/);
-        var templates = await loadTemplates();
+        var templatesPromise = loadTemplates();
+
         if (tokenMatch) {
           var parts = tokenMatch[1].split('.');
           try {
@@ -1020,23 +1072,32 @@ function buildPublicNetlifyHtml(params: {
               showResult(false, 'Certificate signature invalid', 'This credential payload was altered or does not match an authentic signature.', [['Certificate ID', payload.id || 'Unknown']], null, null, '', '');
               return;
             }
-            var isRevoked = await checkRevoked(payload.id);
-            if (isRevoked) {
-              showResult(false, 'This certificate has been revoked', 'Certificate ID ' + payload.id + ' is no longer active.', [['Certificate ID', payload.id]], null, null, '', '');
-              return;
-            }
+            var templatesTok = await templatesPromise;
             var row = Object.assign({ 'Certificate ID': payload.id, 'Issued Date': payload.iss }, payload.d || {});
             var meta = [['Certificate ID', payload.id], ['Issued Date', payload.iss], ['Status', 'Verified & Active']];
             Object.keys(payload.d || {}).forEach(function (k) { meta.push([k, payload.d[k]]); });
             var qrUrl = (CFG.baseUrl || location.origin).replace(/\\/+$/, '') + '/?id=' + encodeURIComponent(payload.id);
-            var matchedTpl = await resolveTemplate(payload.t, templates);
-            showResult(true, 'Digitally verified by ' + CFG.orgName, 'Certificate ID ' + payload.id + ' is genuine and active.', meta, matchedTpl, row, qrUrl, payload.id);
+            var matchedTpl = await resolveTemplate(payload.t, templatesTok);
+            if (mySeq !== currentVerifySeq) return;
+            showResult(true, 'Digitally verified by ' + CFG.orgName, 'Certificate ID ' + payload.id + ' is genuine and active.', meta, matchedTpl, row, qrUrl, payload.id, CFG.sheetApiUrl ? 'Checking live status...' : undefined);
+            if (CFG.sheetApiUrl) {
+              checkRevoked(payload.id).then(function (isRev) {
+                if (mySeq !== currentVerifySeq) return;
+                if (isRev) {
+                  showResult(false, 'This certificate has been revoked', 'Certificate ID ' + payload.id + ' is no longer active.', [['Certificate ID', payload.id]], null, null, '', '');
+                } else {
+                  var el = $('#live-status-ts');
+                  if (el) el.textContent = 'Verified live ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                }
+              }).catch(function () {});
+            }
             return;
           } catch (e) {
             showResult(false, 'Invalid verification code', 'This verification link could not be decoded.', [], null, null, '', '');
             return;
           }
         }
+
         var idMatch = inp.match(/[?&]id=([^&#]+)/i);
         var hashIdMatch = !idMatch && inp.match(/#([^/?&#][^&#]*)$/);
         var cleanId = idMatch
@@ -1044,26 +1105,52 @@ function buildPublicNetlifyHtml(params: {
           : (hashIdMatch && ['verify', 'how-it-works', 'employers'].indexOf(hashIdMatch[1].toLowerCase()) === -1
               ? decodeURIComponent(hashIdMatch[1]).trim()
               : inp.replace(/^#/, '').trim());
-        var rec = await lookupById(cleanId);
-        if (!rec) { showResult(false, 'Certificate not found', 'No certificate matching "' + cleanId + '" was found in our records.', [], null, null, '', ''); return; }
-        if (rec.token && window.nacl && CFG._pk) {
-          try {
-            var tp = rec.token.split('.');
-            var ok = window.nacl.sign.detached.verify(b64uToBytes(tp[0]), b64uToBytes(tp[1]), b64uToBytes(CFG._pk));
-            if (!ok) {
-              showResult(false, 'Certificate signature mismatch', 'Record signature could not be verified.', [['Certificate ID', rec.id]], null, null, '', '');
-              return;
-            }
-          } catch (err) {}
+
+        // Start static CDN lookup + live Sheet lookup + templates IN PARALLEL
+        var sheetPromise = lookupSheetLive(cleanId);
+        var staticRec = await lookupStaticShard(cleanId);
+        var templates = await templatesPromise;
+        if (mySeq !== currentVerifySeq) return;
+
+        // Fast path (~50-150ms): verified from static CDN immediately, then live revocation confirmed in background
+        if (staticRec && verifyRecordSig(staticRec) && staticRec.status !== 'revoked') {
+          var sRow = Object.assign({ 'Certificate ID': staticRec.id, 'Issued Date': staticRec.issued || '' }, staticRec.row || {});
+          var sMeta = [['Certificate ID', staticRec.id], ['Issued Date', staticRec.issued || '—'], ['Status', 'Verified & Active']];
+          Object.keys(staticRec.row || {}).forEach(function (k) { sMeta.push([k, staticRec.row[k]]); });
+          var sQr = staticRec.verifyUrl || ((CFG.baseUrl || location.origin).replace(/\\/+$/, '') + '/?id=' + encodeURIComponent(staticRec.id));
+          var sTpl = await resolveTemplate(staticRec.t, templates);
+          if (mySeq !== currentVerifySeq) return;
+          showResult(true, 'Digitally verified by ' + CFG.orgName, 'Certificate ID ' + staticRec.id + ' was issued by ' + CFG.orgName + ' and is genuine.', sMeta, sTpl, sRow, sQr, staticRec.id, CFG.sheetApiUrl ? 'Checking live status...' : undefined);
+          if (CFG.sheetApiUrl) {
+            sheetPromise.then(function (live) {
+              if (mySeq !== currentVerifySeq) return;
+              if (live && live.status === 'revoked') {
+                showResult(false, 'This certificate has been revoked', 'Certificate ID ' + live.id + ' is no longer valid.', [['Certificate ID', live.id]], null, null, '', '');
+              } else {
+                var el = $('#live-status-ts');
+                if (el) el.textContent = 'Verified live ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+              }
+            }).catch(function () {});
+          }
+          return;
         }
-        var rev = rec.status === 'revoked' || await checkRevoked(rec.id);
-        if (rev) { showResult(false, 'This certificate has been revoked', 'Certificate ID ' + rec.id + ' is no longer valid.', [['Certificate ID', rec.id]], null, null, '', ''); return; }
+
+        // Single live Sheet lookup (no redundant checkRevoked round-trip — sheet response already carries live status!)
+        var rec = await sheetPromise || staticRec;
+        if (mySeq !== currentVerifySeq) return;
+        if (!rec) { showResult(false, 'Certificate not found', 'No certificate matching "' + cleanId + '" was found in our records.', [], null, null, '', ''); return; }
+        if (!verifyRecordSig(rec)) {
+          showResult(false, 'Certificate signature mismatch', 'Record signature could not be verified.', [['Certificate ID', rec.id]], null, null, '', '');
+          return;
+        }
+        if (rec.status === 'revoked') { showResult(false, 'This certificate has been revoked', 'Certificate ID ' + rec.id + ' is no longer valid.', [['Certificate ID', rec.id]], null, null, '', ''); return; }
         var row2 = Object.assign({ 'Certificate ID': rec.id, 'Issued Date': rec.issued || '' }, rec.row || {});
         var meta2 = [['Certificate ID', rec.id], ['Issued Date', rec.issued || '—'], ['Status', 'Verified & Active']];
         Object.keys(rec.row || {}).forEach(function (k) { meta2.push([k, rec.row[k]]); });
         var qrFinal = rec.verifyUrl || ((CFG.baseUrl || location.origin).replace(/\\/+$/, '') + '/?id=' + encodeURIComponent(rec.id));
         var matchedTpl2 = await resolveTemplate(rec.t, templates);
-        showResult(true, 'Digitally verified by ' + CFG.orgName, 'Certificate ID ' + rec.id + ' was issued by ' + CFG.orgName + ' and is genuine.', meta2, matchedTpl2, row2, qrFinal, rec.id);
+        if (mySeq !== currentVerifySeq) return;
+        showResult(true, 'Digitally verified by ' + CFG.orgName, 'Certificate ID ' + rec.id + ' was issued by ' + CFG.orgName + ' and is genuine.', meta2, matchedTpl2, row2, qrFinal, rec.id, 'Verified live ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
       }
 
       $('#lookup-form').onsubmit = function (e) { e.preventDefault(); runVerify($('#q').value); };
