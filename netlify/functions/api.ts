@@ -10,14 +10,26 @@ export const handler: Handler = async (
   event: HandlerEvent,
   context: HandlerContext
 ): Promise<HandlerResponse> => {
-  try {
-    const maybeBlobsEvent = event as unknown as { blobs?: string; headers?: Record<string, string> };
-    if (maybeBlobsEvent && maybeBlobsEvent.blobs) {
-      connectLambda(maybeBlobsEvent as Parameters<typeof connectLambda>[0]);
+  const maybeBlobsEvent = event as unknown as {
+    blobs?: string;
+    headers?: Record<string, string | undefined>;
+  };
+
+  if (maybeBlobsEvent && typeof maybeBlobsEvent.blobs === 'string' && maybeBlobsEvent.blobs) {
+    const lowerHeaders: Record<string, string> = {};
+    Object.entries(maybeBlobsEvent.headers || {}).forEach(([k, v]) => {
+      if (typeof v === 'string') lowerHeaders[k.toLowerCase()] = v;
+    });
+    try {
+      connectLambda({
+        blobs: maybeBlobsEvent.blobs,
+        headers: lowerHeaders,
+      });
+    } catch (err) {
+      console.error('Failed to connect Netlify Blobs context:', err);
     }
-  } catch {
-    // Ignore if blobs payload is absent in local lambda emulation
   }
+
   const response = await sls(event, context);
   return response as unknown as HandlerResponse;
 };

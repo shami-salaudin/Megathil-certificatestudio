@@ -64,6 +64,7 @@ function mergeTemplates(serverList: CertTemplate[]): CertTemplate[] {
 
 function StudioShell() {
   const [booting, setBooting] = useState(true);
+  const [bootError, setBootError] = useState<string | null>(null);
   const [authStatus, setAuthStatus] = useState<{
     hasAdmin: boolean;
     envAdminConfigured: boolean;
@@ -90,7 +91,13 @@ function StudioShell() {
   useEffect(() => {
     let active = true;
     fetch('/api/auth/status')
-      .then((r) => r.json())
+      .then(async (r) => {
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          throw new Error(data.error || `Server error (${r.status})`);
+        }
+        return data;
+      })
       .then((data) => {
         if (!active) return;
         setAuthStatus({
@@ -98,7 +105,10 @@ function StudioShell() {
           envAdminConfigured: !!data.envAdminConfigured,
         });
       })
-      .catch(() => {})
+      .catch((err) => {
+        if (!active) return;
+        setBootError(err instanceof Error ? err.message : 'Unable to reach studio backend.');
+      })
       .finally(() => {
         if (active) setBooting(false);
       });
@@ -190,6 +200,26 @@ function StudioShell() {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 text-sm text-slate-600">
         Loading Megathil CertSign Studio...
+      </div>
+    );
+  }
+
+  if (bootError) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 p-6">
+        <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <h1 className="text-base font-bold text-slate-950 font-display">
+            Studio storage unavailable
+          </h1>
+          <p className="text-xs text-slate-600 leading-relaxed">{bootError}</p>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="px-4 py-2 rounded-lg bg-slate-950 text-white text-xs font-semibold hover:bg-slate-800"
+          >
+            Retry
+          </button>
+        </div>
       </div>
     );
   }

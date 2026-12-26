@@ -130,7 +130,18 @@ function verifyPin(pin: string, salt: string, expectedHash: string): boolean {
 }
 
 function isNetlifyBlobsAvailable(): boolean {
-  return Boolean((globalThis as { netlifyBlobsContext?: unknown }).netlifyBlobsContext);
+  return Boolean(
+    (globalThis as { netlifyBlobsContext?: unknown }).netlifyBlobsContext ||
+      (process.env.NETLIFY_BLOBS_CONTEXT || '').trim()
+  );
+}
+
+function isServerlessRuntime(): boolean {
+  return Boolean(
+    process.env.AWS_LAMBDA_FUNCTION_NAME ||
+      process.env.LAMBDA_TASK_ROOT ||
+      process.env.NETLIFY
+  );
 }
 
 function createInitialVault(): VaultData {
@@ -193,6 +204,12 @@ async function loadVault(): Promise<VaultData> {
     return fresh;
   }
 
+  if (isServerlessRuntime()) {
+    throw new Error(
+      'Cloud storage (Netlify Blobs) is not initialized for this request. Redeploy the site from Netlify with Functions enabled.'
+    );
+  }
+
   fs.mkdirSync(DATA_DIR, { recursive: true });
   if (fs.existsSync(VAULT_FILE)) {
     try {
@@ -216,6 +233,11 @@ async function saveVault(vault: VaultData): Promise<void> {
     const store = getStore({ name: 'megathil-vault', consistency: 'strong' });
     await store.setJSON('vault.json', vault);
     return;
+  }
+  if (isServerlessRuntime()) {
+    throw new Error(
+      'Cloud storage (Netlify Blobs) is not initialized for this request. Redeploy the site from Netlify with Functions enabled.'
+    );
   }
   fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.writeFileSync(VAULT_FILE, JSON.stringify(vault, null, 2), 'utf8');
@@ -983,10 +1005,28 @@ export function createStudioApp() {
   apiRouter.get(
     '/auth/status',
     wrap(async (_req, res) => {
-      const vault = await loadVault();
-      const hasAdmin = vault.users.some((u) => u.role === 'admin' && u.status === 'active');
       const envAdminConfigured = !!(process.env.ADMIN_PASSCODE || '').trim();
-      res.json({ hasAdmin, envAdminConfigured });
+      let hasAdmin = false;
+      let storageError: string | undefined;
+      try {
+        const vault = await loadVault();
+        hasAdmin = vault.users.some((u) => u.role === 'admin' && u.status === 'active');
+      } catch (err) {
+        storageError = err instanceof Error ? err.message : 'Storage unavailable.';
+        if (!envAdminConfigured) {
+          res.status(503).json({
+            hasAdmin: false,
+            envAdminConfigured: false,
+            error: storageError,
+          });
+          return;
+        }
+      }
+      res.json({
+        hasAdmin,
+        envAdminConfigured,
+        storage: isNetlifyBlobsAvailable() ? 'netlify-blobs' : 'local-disk',
+      });
     })
   );
 
