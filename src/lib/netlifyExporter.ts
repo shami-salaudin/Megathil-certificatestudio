@@ -589,20 +589,27 @@ function buildPublicNetlifyHtml(params: {
             }
           } else if (el.type === 'qr' && window.qrcode && qrUrl) {
             c.translate(el.x, el.y);
-            var qr = window.qrcode(0, qrUrl.length > 140 ? 'L' : 'M'); qr.addData(qrUrl); qr.make();
-            var n = qr.getModuleCount(), sz = el.w, pad = sz * 0.07, cell = (sz - 2 * pad) / n;
-            c.fillStyle = el.qbg || '#ffffff';
-            c.fillRect(-sz / 2, -sz / 2, sz, sz);
-            c.fillStyle = el.color || '#000';
-            var ox = -sz / 2 + pad, oy = -sz / 2 + pad;
+            var qr = window.qrcode(0, qrUrl.length > 120 ? 'L' : 'M'); qr.addData(qrUrl); qr.make();
+            var n = qr.getModuleCount(), sz = el.w, qm = 4, total = n + qm * 2;
+            var cellPx = Math.max(4, Math.ceil(Math.max(sz * 1.5, 512) / total));
+            var qcv = document.createElement('canvas');
+            qcv.width = total * cellPx; qcv.height = total * cellPx;
+            var qc = qcv.getContext('2d');
+            qc.imageSmoothingEnabled = false;
+            qc.fillStyle = el.qbg || '#ffffff';
+            qc.fillRect(0, 0, qcv.width, qcv.height);
+            qc.fillStyle = el.color || '#000000';
             for (var r = 0; r < n; r++) for (var k = 0; k < n; k++) if (qr.isDark(r, k)) {
-              var x0 = ox + k * cell, y0 = oy + r * cell;
+              var x0 = (k + qm) * cellPx, y0 = (r + qm) * cellPx;
               if (el.qstyle === 'round') {
-                rrect(c, x0, y0, cell, cell, cell * 0.38); c.fill();
+                rrect(qc, x0, y0, cellPx, cellPx, Math.max(1, cellPx * 0.34)); qc.fill();
               } else {
-                c.fillRect(x0, y0, cell + 0.25, cell + 0.25);
+                qc.fillRect(x0, y0, cellPx, cellPx);
               }
             }
+            c.imageSmoothingEnabled = false;
+            c.drawImage(qcv, -sz / 2, -sz / 2, sz, sz);
+            c.imageSmoothingEnabled = true;
           } else if (el.type === 'text') {
             var raw = sub(el.text, row).replace(/\\*\\*|\\^\\^|~~/g, '');
             if (el.upper) raw = raw.toUpperCase();

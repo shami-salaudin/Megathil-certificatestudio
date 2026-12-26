@@ -1242,6 +1242,25 @@ export function createStudioApp() {
     })
   );
 
+  apiRouter.delete(
+    '/templates/:id',
+    requireAuth,
+    wrap(async (req, res) => {
+      const id = String(req.params.id || '').trim();
+      if (!id) {
+        res.status(400).json({ error: 'Template ID required.' });
+        return;
+      }
+      const vault = await loadVault();
+      const before = vault.templates.length;
+      vault.templates = vault.templates.filter((t) => t.id !== id);
+      if (vault.templates.length !== before) {
+        await saveVault(vault);
+      }
+      res.json({ ok: true });
+    })
+  );
+
   apiRouter.get('/batches', requireAuth, (req, res) => {
     const u = (req as express.Request & { authUser: StoredUser }).authUser;
     const vault = (req as express.Request & { authVault: VaultData }).authVault;

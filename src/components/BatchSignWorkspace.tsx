@@ -252,8 +252,8 @@ export const BatchSignWorkspace: React.FC<BatchSignWorkspaceProps> = ({
                   onChange={(e) => setQrMode(e.target.value as QrMode)}
                   className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
                 >
-                  <option value="short">Clean Large Squares (?id= Short URL)</option>
-                  <option value="embedded">Embedded Payload (#p= Dense Offline)</option>
+                  <option value="short">Clean &amp; Scannable QR (?id= + Full Ed25519 Verification)</option>
+                  <option value="embedded">Dense Offline QR (#p= Embedded Signature)</option>
                 </select>
               </label>
               <div className="sm:col-span-2 text-slate-600">

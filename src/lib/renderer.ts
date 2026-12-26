@@ -19,6 +19,119 @@ export interface TextMetric {
   lines: number;
 }
 
+export interface QrInfo {
+  size: number;
+  version: number;
+  ecLevel: 'L' | 'M' | 'Q' | 'H';
+  length: number;
+}
+
+export type HandleId = 'nw' | 'ne' | 'sw' | 'se' | 'e' | 'w';
+
+export interface ElementHandle {
+  id: HandleId;
+  x: number;
+  y: number;
+  cursor: string;
+}
+
+export interface SnapGuides {
+  x?: number[];
+  y?: number[];
+}
+
+export function getQrInfo(url: string): QrInfo {
+  const target = url || 'https://verify-megathil.netlify.app/?id=MGT-2026-0001-PREVIEW';
+  const ecLevel: 'L' | 'M' = target.length > 120 ? 'L' : 'M';
+  const qr = QRCode.create(target, { errorCorrectionLevel: ecLevel });
+  return {
+    size: qr.modules.size,
+    version: qr.version,
+    ecLevel,
+    length: target.length,
+  };
+}
+
+function buildCrispQrCanvas(
+  size: number,
+  data: Uint8Array,
+  fg: string,
+  bg: string | undefined,
+  style: 'square' | 'round' | undefined,
+  targetPx: number
+): HTMLCanvasElement {
+  // 4-module ISO/IEC 18004 quiet zone around every side guarantees fast phone scanning
+  const quietModules = 4;
+  const totalModules = size + quietModules * 2;
+  const cellPx = Math.max(4, Math.ceil(Math.max(targetPx, 512) / totalModules));
+  const dim = totalModules * cellPx;
+  const qcv = document.createElement('canvas');
+  qcv.width = dim;
+  qcv.height = dim;
+  const qc = qcv.getContext('2d');
+  if (!qc) return qcv;
+
+  qc.imageSmoothingEnabled = false;
+  if (bg !== 'transparent') {
+    qc.fillStyle = bg || '#ffffff';
+    qc.fillRect(0, 0, dim, dim);
+  }
+  qc.fillStyle = fg || '#000000';
+  const rad = style === 'round' ? Math.max(1, cellPx * 0.34) : 0;
+  for (let r = 0; r < size; r++) {
+    for (let col = 0; col < size; col++) {
+      if (data[r * size + col]) {
+        const x0 = (col + quietModules) * cellPx;
+        const y0 = (r + quietModules) * cellPx;
+        if (style === 'round') {
+          rrect(qc, x0, y0, cellPx, cellPx, rad);
+          qc.fill();
+        } else {
+          qc.fillRect(x0, y0, cellPx, cellPx);
+        }
+      }
+    }
+  }
+  return qcv;
+}
+
+export function getElementHandles(box: RenderedBox, el: CertElement): ElementHandle[] {
+  const rad = (box.rot * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const pad = 6;
+  const hw = box.w / 2 + pad;
+  const hh = box.h / 2 + pad;
+  const toWorld = (lx: number, ly: number) => ({
+    x: box.cx + lx * cos - ly * sin,
+    y: box.cy + lx * sin + ly * cos,
+  });
+
+  if (el.type === 'line') {
+    const w = toWorld(-hw, 0);
+    const e = toWorld(hw, 0);
+    return [
+      { id: 'w', x: w.x, y: w.y, cursor: 'ew-resize' },
+      { id: 'e', x: e.x, y: e.y, cursor: 'ew-resize' },
+    ];
+  }
+
+  const corners: ElementHandle[] = [
+    { id: 'nw', ...toWorld(-hw, -hh), cursor: 'nwse-resize' },
+    { id: 'ne', ...toWorld(hw, -hh), cursor: 'nesw-resize' },
+    { id: 'se', ...toWorld(hw, hh), cursor: 'nwse-resize' },
+    { id: 'sw', ...toWorld(-hw, hh), cursor: 'nesw-resize' },
+  ];
+
+  if (el.type === 'text') {
+    corners.push(
+      { id: 'w', ...toWorld(-hw, 0), cursor: 'ew-resize' },
+      { id: 'e', ...toWorld(hw, 0), cursor: 'ew-resize' }
+    );
+  }
+  return corners;
+}
+
 function rrect(c: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
   const rad = Math.max(0, Math.min(r || 0, Math.abs(w) / 2, Math.abs(h) / 2));
   c.beginPath();
@@ -422,7 +535,13 @@ export async function renderCertificateCanvas(
   tpl: CertTemplate,
   row: StudentRow,
   qrUrl: string,
-  opts?: { scale?: number; raw?: boolean; selectedId?: string | null }
+  opts?: {
+    scale?: number;
+    raw?: boolean;
+    selectedId?: string | null;
+    guides?: SnapGuides | null;
+    showHandles?: boolean;
+  }
 ): Promise<Record<string, TextMetric>> {
   const S = opts?.scale ?? 1;
   const W = tpl.W || 2000;
@@ -443,7 +562,7 @@ export async function renderCertificateCanvas(
   for (const el of tpl.els) {
     if (!el.hidden && el.type === 'qr') {
       const targetUrl = qrUrl || 'https://verify-megathil.netlify.app/?id=MGT-2026-0001-PREVIEW';
-      const ecLevel = targetUrl.length > 140 ? 'L' : 'M';
+      const ecLevel = targetUrl.length > 120 ? 'L' : 'M';
       const qr = QRCode.create(targetUrl, { errorCorrectionLevel: ecLevel });
       qrMatrixMap.set(el.id, { size: qr.modules.size, data: qr.modules.data });
     }
@@ -510,47 +629,71 @@ export async function renderCertificateCanvas(
         c.save();
         place(c, el);
         const sz = el.w;
-        const pad = sz * 0.07;
-        const cell = (sz - pad * 2) / qm.size;
-        if (el.qbg) {
-          c.fillStyle = el.qbg;
-          c.fillRect(-sz / 2, -sz / 2, sz, sz);
-        }
-        c.fillStyle = el.color || '#000000';
-        const ox = -sz / 2 + pad;
-        const oy = -sz / 2 + pad;
-        for (let r = 0; r < qm.size; r++) {
-          for (let col = 0; col < qm.size; col++) {
-            if (qm.data[r * qm.size + col]) {
-              const x0 = ox + col * cell;
-              const y0 = oy + r * cell;
-              if (el.qstyle === 'round') {
-                rrect(c, x0, y0, cell, cell, cell * 0.38);
-                c.fill();
-              } else {
-                c.fillRect(x0, y0, cell + 0.25, cell + 0.25);
-              }
-            }
-          }
-        }
+        const qcv = buildCrispQrCanvas(
+          qm.size,
+          qm.data,
+          el.color || '#000000',
+          el.qbg || '#ffffff',
+          el.qstyle,
+          Math.ceil(sz * Math.max(S, 1.5))
+        );
+        c.imageSmoothingEnabled = false;
+        c.drawImage(qcv, -sz / 2, -sz / 2, sz, sz);
+        c.imageSmoothingEnabled = true;
         c.restore();
       }
     }
   }
 
-  // Selection outline
+  // Smart snap alignment guides
+  if (opts?.guides) {
+    c.save();
+    c.strokeStyle = '#6366f1';
+    c.lineWidth = Math.max(1.5, 2 / Math.max(S, 0.5));
+    c.setLineDash([8, 6]);
+    (opts.guides.x || []).forEach((gx) => {
+      c.beginPath();
+      c.moveTo(gx, 0);
+      c.lineTo(gx, H);
+      c.stroke();
+    });
+    (opts.guides.y || []).forEach((gy) => {
+      c.beginPath();
+      c.moveTo(0, gy);
+      c.lineTo(W, gy);
+      c.stroke();
+    });
+    c.restore();
+  }
+
+  // Selection outline & resize handles
   if (opts?.selectedId) {
     const selEl = tpl.els.find((e) => e.id === opts.selectedId && !e.hidden);
     if (selEl) {
       const box = boxOfElement(selEl, out);
+      const invS = 1 / Math.max(S, 0.5);
       c.save();
       c.translate(box.cx, box.cy);
       c.rotate((box.rot * Math.PI) / 180);
-      c.strokeStyle = '#4f46e5';
-      c.lineWidth = 3;
-      c.setLineDash([10, 7]);
+      c.strokeStyle = selEl.locked ? '#64748b' : '#4f46e5';
+      c.lineWidth = Math.max(2, 2.5 * invS);
+      c.setLineDash(selEl.locked ? [6, 6] : [10, 6]);
       c.strokeRect(-box.w / 2 - 6, -box.h / 2 - 6, box.w + 12, box.h + 12);
       c.restore();
+
+      if (opts.showHandles !== false && !selEl.locked) {
+        const handles = getElementHandles(box, selEl);
+        const hs = Math.max(14, 16 * invS);
+        c.save();
+        handles.forEach((h) => {
+          c.fillStyle = '#ffffff';
+          c.strokeStyle = '#4f46e5';
+          c.lineWidth = Math.max(2, 2.5 * invS);
+          c.fillRect(h.x - hs / 2, h.y - hs / 2, hs, hs);
+          c.strokeRect(h.x - hs / 2, h.y - hs / 2, hs, hs);
+        });
+        c.restore();
+      }
     }
   }
 

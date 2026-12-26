@@ -196,6 +196,23 @@ function StudioShell() {
     if (!res.ok) throw new Error('Could not save template.');
   };
 
+  const handleDeleteTemplate = async (id: string) => {
+    const isBuiltin = BUILTIN_TEMPLATES.some((t) => t.id === id);
+    if (isBuiltin) return;
+    setTemplates((prev) => {
+      const next = prev.filter((t) => t.id !== id);
+      if (activeTemplateId === id) {
+        setActiveTemplateId(next[0]?.id || BUILTIN_TEMPLATES[0].id);
+      }
+      return next;
+    });
+    if (!authToken) return;
+    await fetch(`/api/templates/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${authToken}` },
+    }).catch(() => {});
+  };
+
   if (booting) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 text-sm text-slate-600">
@@ -306,9 +323,11 @@ function StudioShell() {
           <StudioWorkspace
             templates={templates}
             activeTemplateId={activeTemplate.id}
+            builtinTemplateIds={BUILTIN_TEMPLATES.map((t) => t.id)}
             onSelectTemplate={setActiveTemplateId}
             onUpdateTemplate={handleUpdateTemplate}
             onImportTemplate={handleImportTemplate}
+            onDeleteTemplate={handleDeleteTemplate}
             onSaveTemplateToServer={handleSaveTemplateToServer}
             previewRow={previewRow}
             previewRecord={previewRecord}
