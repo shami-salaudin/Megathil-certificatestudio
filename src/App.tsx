@@ -354,6 +354,21 @@ function StudioShell() {
                 setActiveTemplateId(batch.templateId);
               }
             }}
+            onDeleteBatch={async (batch) => {
+              if (!authToken) return;
+              const res = await fetch(`/api/batches/${encodeURIComponent(batch.id)}`, {
+                method: 'DELETE',
+                headers: { Authorization: `Bearer ${authToken}` },
+              });
+              if (!res.ok) return;
+              setBatches((prev) => {
+                const next = prev.filter((b) => b.id !== batch.id);
+                if (activeBatchId === batch.id) {
+                  setActiveBatchId(next[0]?.id || null);
+                }
+                return next;
+              });
+            }}
             onInspectInVerify={
               user.role === 'admin'
                 ? (rec) => {

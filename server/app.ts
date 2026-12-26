@@ -1271,6 +1271,32 @@ export function createStudioApp() {
     res.json({ batches: list });
   });
 
+  apiRouter.delete(
+    '/batches/:id',
+    requireAuth,
+    wrap(async (req, res) => {
+      const u = (req as express.Request & { authUser: StoredUser }).authUser;
+      const id = String(req.params.id || '').trim();
+      if (!id) {
+        res.status(400).json({ error: 'Batch ID required.' });
+        return;
+      }
+      const vault = await loadVault();
+      const target = vault.batches.find((b) => b.id === id);
+      if (!target) {
+        res.status(404).json({ error: 'Batch not found.' });
+        return;
+      }
+      if (u.role !== 'admin' && target.createdById !== u.id) {
+        res.status(403).json({ error: 'You can only remove your own batches.' });
+        return;
+      }
+      vault.batches = vault.batches.filter((b) => b.id !== id);
+      await saveVault(vault);
+      res.json({ ok: true });
+    })
+  );
+
   apiRouter.post(
     '/batches/sign',
     requireAuth,

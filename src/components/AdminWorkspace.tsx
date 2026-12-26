@@ -70,6 +70,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   } | null>(null);
   const [busy, setBusy] = useState(false);
   const [copiedGs, setCopiedGs] = useState(false);
+  const [confirmDeleteBatchId, setConfirmDeleteBatchId] = useState<string | null>(null);
 
   const loadAdminData = async () => {
     const headers = { Authorization: `Bearer ${authToken}` };
@@ -180,6 +181,31 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       } else {
         setFeedback(data.error || 'Publish failed.');
       }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteBatch = async (batch: BatchSummary) => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/batches/${encodeURIComponent(batch.id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not cancel batch.');
+      setConfirmDeleteBatchId(null);
+      if (duplicateWarning?.batchId === batch.id) setDuplicateWarning(null);
+      await onRefreshAll();
+      setFeedback(
+        batch.syncedToSheet
+          ? `Removed "${batch.title}" from the studio queue. Existing records in Google Sheet are unchanged.`
+          : `Cancelled and removed pending batch "${batch.title}".`
+      );
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Could not remove batch.');
     } finally {
       setBusy(false);
     }
@@ -509,29 +535,65 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                       No batches created yet. Create one in Batch &amp; Sign.
                     </p>
                   ) : (
-                    batches.map((b) => (
-                      <div
-                        key={b.id}
-                        className="flex items-center justify-between gap-3 p-3 border border-slate-200 rounded-lg text-xs"
-                      >
-                        <div className="min-w-0">
-                          <div className="font-semibold text-slate-900 truncate">{b.title}</div>
-                          <div className="text-slate-500">
-                            By {b.createdByName} · {b.count} certs ·{' '}
-                            {b.syncedToSheet ? 'Synced to Sheet' : 'Pending upload'}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handlePublishBatch(b.id, false)}
-                          disabled={busy}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-700 whitespace-nowrap shrink-0"
+                    batches.map((b) => {
+                      const confirming = confirmDeleteBatchId === b.id;
+                      return (
+                        <div
+                          key={b.id}
+                          className="flex items-center justify-between gap-3 p-3 border border-slate-200 rounded-lg text-xs"
                         >
-                          <CloudUpload className="w-3.5 h-3.5" />
-                          {b.syncedToSheet ? 'Re-sync' : 'Push to Sheet'}
-                        </button>
-                      </div>
-                    ))
+                          <div className="min-w-0">
+                            <div className="font-semibold text-slate-900 truncate">{b.title}</div>
+                            <div className="text-slate-500">
+                              By {b.createdByName} · {b.count} certs ·{' '}
+                              {b.syncedToSheet ? 'Synced to Sheet' : 'Pending upload'}
+                            </div>
+                          </div>
+                          {confirming ? (
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteBatch(b)}
+                                disabled={busy}
+                                className="px-2.5 py-1.5 rounded-lg bg-red-600 text-white font-semibold hover:bg-red-700 whitespace-nowrap disabled:opacity-50"
+                              >
+                                {b.syncedToSheet ? 'Remove' : 'Cancel Batch'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteBatchId(null)}
+                                disabled={busy}
+                                className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                              >
+                                Keep
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handlePublishBatch(b.id, false)}
+                                disabled={busy}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-700 whitespace-nowrap disabled:opacity-50"
+                              >
+                                <CloudUpload className="w-3.5 h-3.5" />
+                                {b.syncedToSheet ? 'Re-sync' : 'Push to Sheet'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteBatchId(b.id)}
+                                disabled={busy}
+                                title={b.syncedToSheet ? 'Remove from studio queue' : 'Cancel pending batch'}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:text-red-600 hover:border-red-200 hover:bg-red-50 whitespace-nowrap disabled:opacity-50"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>{b.syncedToSheet ? 'Remove' : 'Cancel'}</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
                   )}
                 </div>
               </div>

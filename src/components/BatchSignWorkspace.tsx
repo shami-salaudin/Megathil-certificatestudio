@@ -7,6 +7,7 @@ import {
   FileSpreadsheet,
   ShieldCheck,
   Sparkles,
+  Trash2,
 } from 'lucide-react';
 import { SAMPLE_COHORT } from '../lib/megathilTemplates';
 import { exportBatchIndividualPdfZip, exportCombinedPrintPdf } from '../lib/renderer';
@@ -29,6 +30,7 @@ interface BatchSignWorkspaceProps {
   activeBatch: BatchSummary | null;
   onBatchCreated: (batch: BatchSummary, msg?: string) => void;
   onSelectBatch: (batch: BatchSummary) => void;
+  onDeleteBatch?: (batch: BatchSummary) => Promise<void>;
   onInspectInVerify?: (rec: SignedCertificate) => void;
 }
 
@@ -42,6 +44,7 @@ export const BatchSignWorkspace: React.FC<BatchSignWorkspaceProps> = ({
   activeBatch,
   onBatchCreated,
   onSelectBatch,
+  onDeleteBatch,
   onInspectInVerify,
 }) => {
   const [title, setTitle] = useState('Campus to Confidence — Dec 2026');
@@ -54,6 +57,7 @@ export const BatchSignWorkspace: React.FC<BatchSignWorkspaceProps> = ({
   const [feedback, setFeedback] = useState<string | null>(null);
   const [progressText, setProgressText] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const records = activeBatch?.records || [];
 
@@ -407,23 +411,61 @@ export const BatchSignWorkspace: React.FC<BatchSignWorkspaceProps> = ({
                 <div className="max-h-36 overflow-y-auto space-y-1.5">
                   {batches.map((b) => {
                     const sel = activeBatch?.id === b.id;
+                    const confirming = confirmDeleteId === b.id;
                     return (
-                      <button
+                      <div
                         key={b.id}
-                        type="button"
-                        onClick={() => onSelectBatch(b)}
-                        className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg border text-xs text-left ${
+                        className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg border text-xs ${
                           sel ? 'bg-indigo-50 border-indigo-200' : 'border-slate-200 hover:bg-slate-50'
                         }`}
                       >
-                        <div className="truncate">
-                          <span className="font-semibold text-slate-900">{b.title}</span>
-                          <span className="text-slate-500"> · {b.count} certs</span>
-                        </div>
-                        <span className="text-[11px] text-slate-500 whitespace-nowrap">
-                          {b.syncedToSheet ? 'Sheet synced' : 'Local ready'}
-                        </span>
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => onSelectBatch(b)}
+                          className="flex-1 min-w-0 flex items-center justify-between gap-2 text-left"
+                        >
+                          <div className="truncate">
+                            <span className="font-semibold text-slate-900">{b.title}</span>
+                            <span className="text-slate-500"> · {b.count} certs</span>
+                          </div>
+                          <span className="text-[11px] text-slate-500 whitespace-nowrap">
+                            {b.syncedToSheet ? 'Sheet synced' : 'Local ready'}
+                          </span>
+                        </button>
+                        {onDeleteBatch && (
+                          confirming ? (
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await onDeleteBatch(b);
+                                  setConfirmDeleteId(null);
+                                  setFeedback(`Removed "${b.title}".`);
+                                }}
+                                className="px-2 py-0.5 rounded bg-red-600 text-white text-[10px] font-semibold hover:bg-red-700"
+                              >
+                                Remove
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="px-1.5 py-0.5 rounded border border-slate-200 text-slate-600 text-[10px] bg-white"
+                              >
+                                Keep
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(b.id)}
+                              title="Cancel or remove batch"
+                              className="p-1 rounded text-slate-400 hover:text-red-600 shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )
+                        )}
+                      </div>
                     );
                   })}
                 </div>
