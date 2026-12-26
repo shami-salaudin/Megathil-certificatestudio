@@ -155,6 +155,42 @@ export const BatchSignWorkspace: React.FC<BatchSignWorkspaceProps> = ({
     XLSX.writeFile(wb, `${idPrefix}-register.xlsx`);
   };
 
+  const templatePlaceholders = React.useMemo(() => {
+    const baseCols = ['Student Name', 'Department', 'Year', 'Program', 'Issued Date'];
+    const found = new Set<string>(baseCols);
+    activeTemplate.els.forEach((el) => {
+      if (el.type !== 'text' || !el.text) return;
+      const matches = el.text.matchAll(/\{\{\s*([^}]+?)\s*\}\}/g);
+      for (const m of matches) {
+        const name = m[1].trim();
+        if (name && name.toLowerCase() !== 'certificate id') found.add(name);
+      }
+    });
+    return Array.from(found);
+  }, [activeTemplate]);
+
+  const handleDownloadExampleExcel = () => {
+    const cols = [...templatePlaceholders, 'Certificate ID'];
+    const sampleRows = SAMPLE_COHORT.map((s) => {
+      const row: Record<string, string> = {};
+      cols.forEach((col) => {
+        if (col === 'Certificate ID') {
+          row[col] = '';
+        } else {
+          row[col] = s[col] || (col === 'Issued Date' ? issuedDate : `Sample ${col}`);
+        }
+      });
+      return row;
+    });
+    const ws = XLSX.utils.json_to_sheet(sampleRows, { header: cols });
+    ws['!cols'] = cols.map((c) => ({ wch: Math.max(18, c.length + 6) }));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Students');
+    const safeName = activeTemplate.id.replace(/[^a-zA-Z0-9_-]+/g, '-');
+    XLSX.writeFile(wb, `example-roster-${safeName}.xlsx`);
+    setFeedback('Downloaded example Excel template. Fill in your student rows and upload it back.');
+  };
+
   const filtered = records.filter((r) => {
     const q = searchTerm.trim().toLowerCase();
     if (!q) return true;
@@ -197,11 +233,27 @@ export const BatchSignWorkspace: React.FC<BatchSignWorkspaceProps> = ({
               </label>
               <button
                 type="button"
+                onClick={handleDownloadExampleExcel}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-indigo-200 bg-indigo-50 text-xs font-semibold text-indigo-900 hover:bg-indigo-100"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Download Example Excel
+              </button>
+              <button
+                type="button"
                 onClick={() => onChangeRawRows(SAMPLE_COHORT)}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50"
               >
-                Load Sample 6 Students
+                Load Sample 6
               </button>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600 leading-relaxed">
+              <span className="font-semibold text-slate-800">Expected columns:</span>{' '}
+              <span className="font-mono text-slate-700">
+                {templatePlaceholders.join(', ')}
+              </span>
+              <span className="text-slate-500"> · Certificate ID is optional (leave blank to auto-generate).</span>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
