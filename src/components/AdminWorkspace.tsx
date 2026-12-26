@@ -614,13 +614,13 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
               />
             </label>
             <label className="block space-y-1">
-              <span className="font-medium text-slate-700">Work Email</span>
+              <span className="font-medium text-slate-700">Username or Email</span>
               <input
-                type="email"
+                type="text"
                 required
                 value={mgrEmail}
                 onChange={(e) => setMgrEmail(e.target.value)}
-                placeholder="designer@megathil.com"
+                placeholder="e.g. designer1"
                 className="w-full px-3 py-2 border border-slate-200 rounded-lg"
               />
             </label>

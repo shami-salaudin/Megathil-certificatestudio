@@ -1000,15 +1000,12 @@ export function createStudioApp() {
         res.status(403).json({ error: 'Admin account is already configured.' });
         return;
       }
-      const name = String(req.body?.name || '').trim() || 'Megathil Admin';
-      const email = String(req.body?.email || '').trim().toLowerCase();
+      const name = String(req.body?.name || '').trim() || 'Administrator';
+      const rawEmail = String(req.body?.email || req.body?.identifier || '').trim().toLowerCase();
+      const email = rawEmail || 'admin@studio';
       const pin = String(req.body?.pin || '').trim();
-      if (!email || !email.includes('@')) {
-        res.status(400).json({ error: 'Valid admin email is required.' });
-        return;
-      }
       if (pin.length < 4) {
-        res.status(400).json({ error: 'PIN / passcode must be at least 4 characters.' });
+        res.status(400).json({ error: 'Passcode must be at least 4 characters.' });
         return;
       }
       const { salt, hash } = hashPin(pin);
@@ -1033,19 +1030,19 @@ export function createStudioApp() {
     '/auth/manager-signup',
     wrap(async (req, res) => {
       const name = String(req.body?.name || '').trim();
-      const email = String(req.body?.email || '').trim().toLowerCase();
+      const email = String(req.body?.identifier || req.body?.email || '').trim().toLowerCase();
       const pin = String(req.body?.pin || '').trim();
-      if (!name || !email.includes('@')) {
-        res.status(400).json({ error: 'Name and valid email are required.' });
+      if (!name || !email) {
+        res.status(400).json({ error: 'Display name and username or email are required.' });
         return;
       }
       if (!/^[0-9A-Za-z]{4,16}$/.test(pin)) {
-        res.status(400).json({ error: 'PIN must be 4-16 alphanumeric characters.' });
+        res.status(400).json({ error: 'PIN must be 4-16 letters or numbers.' });
         return;
       }
       const vault = await loadVault();
       if (vault.users.some((u) => u.email === email)) {
-        res.status(409).json({ error: 'An account with this email already exists.' });
+        res.status(409).json({ error: 'A manager with this username or email already exists.' });
         return;
       }
       const { salt, hash } = hashPin(pin);
@@ -1063,7 +1060,7 @@ export function createStudioApp() {
       await saveVault(vault);
       res.json({
         ok: true,
-        message: 'Sign-up submitted. Ask your Admin to approve your Certificate Manager PIN in Admin -> Team Access.',
+        message: 'Request submitted. Ask your Admin to approve it in Admin -> Team Access.',
       });
     })
   );
@@ -1071,40 +1068,67 @@ export function createStudioApp() {
   apiRouter.post(
     '/auth/login',
     wrap(async (req, res) => {
-      const email = String(req.body?.email || '').trim().toLowerCase();
+      const identifier = String(req.body?.identifier || req.body?.email || '').trim().toLowerCase();
+      const roleHint = req.body?.role === 'admin' || req.body?.role === 'manager' ? req.body.role : undefined;
       const pin = String(req.body?.pin || '').trim();
+      if (!pin) {
+        res.status(400).json({ error: 'Passcode / PIN is required.' });
+        return;
+      }
+
       const vault = await loadVault();
       const envPass = (process.env.ADMIN_PASSCODE || '').trim();
       const secret = getSessionSecret(vault);
 
-      let user = vault.users.find((u) => u.email === email);
-
-      if (envPass && pin === envPass && (!user || user.role === 'admin')) {
-        if (!user) {
-          const { salt, hash } = hashPin(pin);
-          user = {
-            id: `usr-env-admin`,
-            name: 'Megathil Admin',
-            email: email || 'admin@megathil.com',
-            role: 'admin',
-            status: 'active',
-            pinSalt: salt,
-            pinHash: hash,
-            createdAt: new Date().toISOString(),
-          };
-          vault.users.push(user);
-          await saveVault(vault);
+      // Passcode-only Admin sign-in (or env ADMIN_PASSCODE login)
+      if (!identifier || roleHint === 'admin') {
+        if (envPass && pin === envPass) {
+          let adminUser = vault.users.find((u) => u.role === 'admin' && u.status === 'active');
+          if (!adminUser) {
+            const { salt, hash } = hashPin(pin);
+            adminUser = {
+              id: 'usr-env-admin',
+              name: 'Administrator',
+              email: identifier || 'admin@studio',
+              role: 'admin',
+              status: 'active',
+              pinSalt: salt,
+              pinHash: hash,
+              createdAt: new Date().toISOString(),
+            };
+            vault.users.push(adminUser);
+            await saveVault(vault);
+          }
+          res.json({ token: signSession(adminUser, secret), user: sanitizeUser(adminUser) });
+          return;
         }
-        res.json({ token: signSession(user, secret), user: sanitizeUser(user) });
+
+        const matchedAdmin = vault.users.find(
+          (u) =>
+            u.role === 'admin' &&
+            u.status === 'active' &&
+            (!identifier || u.email === identifier) &&
+            verifyPin(pin, u.pinSalt, u.pinHash)
+        );
+        if (matchedAdmin) {
+          res.json({ token: signSession(matchedAdmin, secret), user: sanitizeUser(matchedAdmin) });
+          return;
+        }
+        res.status(401).json({ error: 'Incorrect passcode.' });
         return;
       }
 
+      // Username or email + PIN sign-in (supports both managers and admins)
+      const user = vault.users.find(
+        (u) => u.email === identifier || u.name.trim().toLowerCase() === identifier
+      );
+
       if (!user || !verifyPin(pin, user.pinSalt, user.pinHash)) {
-        res.status(401).json({ error: 'Invalid email or PIN.' });
+        res.status(401).json({ error: 'Incorrect username/email or PIN.' });
         return;
       }
       if (user.status === 'pending') {
-        res.status(403).json({ error: 'Your Certificate Manager account is awaiting Admin approval.' });
+        res.status(403).json({ error: 'Your account is awaiting Admin approval.' });
         return;
       }
       if (user.status === 'disabled') {
@@ -1357,15 +1381,15 @@ export function createStudioApp() {
     requireAdmin,
     wrap(async (req, res) => {
       const name = String(req.body?.name || '').trim();
-      const email = String(req.body?.email || '').trim().toLowerCase();
+      const email = String(req.body?.identifier || req.body?.email || '').trim().toLowerCase();
       const pin = String(req.body?.pin || '').trim();
-      if (!name || !email.includes('@') || pin.length < 4) {
-        res.status(400).json({ error: 'Name, valid email, and 4+ char PIN are required.' });
+      if (!name || !email || pin.length < 4) {
+        res.status(400).json({ error: 'Name, username/email, and 4+ char PIN are required.' });
         return;
       }
       const vault = await loadVault();
       if (vault.users.some((u) => u.email === email)) {
-        res.status(409).json({ error: 'User with this email already exists.' });
+        res.status(409).json({ error: 'A manager with this username or email already exists.' });
         return;
       }
       const { salt, hash } = hashPin(pin);
