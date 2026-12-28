@@ -1519,7 +1519,9 @@ export function createStudioApp() {
   apiRouter.post(
     '/admin/keys/upgrade-pq',
     requireAdmin,
-    wrap(async (_req, res) => {
+    wrap(async (req, res) => {
+      const u = (req as express.Request & { authUser: StoredUser }).authUser;
+      const importFromSheet = req.body?.importFromSheet === true;
       const vault = await loadVault();
       if (!vault.signingKey.pqSecretKeyB64 || !vault.signingKey.pqPublicKeyB64) {
         const pq = createMlDsa65KeyPair();
@@ -1529,9 +1531,11 @@ export function createStudioApp() {
       const pqSecret = fromBase64Url(vault.signingKey.pqSecretKeyB64!);
       let upgraded = 0;
       let skipped = 0;
+      const existingBySlug = new Map<string, StoredRecord>();
 
       for (const batch of vault.batches) {
         for (const rec of batch.records) {
+          existingBySlug.set(rec.slug, rec);
           if (rec.pqSig) continue;
           const parts = String(rec.token || '').split('.');
           if (parts.length !== 2) {
@@ -1559,8 +1563,178 @@ export function createStudioApp() {
         }
       }
 
+      let importedFromSheet = 0;
+      let totalSheetRows = 0;
+      if (importFromSheet) {
+        const url = (vault.config.googleScriptUrl || process.env.GOOGLE_SCRIPT_URL || '').trim();
+        const key = (vault.config.googleAdminKey || process.env.GOOGLE_ADMIN_KEY || '').trim();
+        if (!url || !key) {
+          res.status(400).json({ error: 'Configure Google Script URL and Admin Key first.' });
+          return;
+        }
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ action: 'read_sheet', key, tab: 'Certificates' }),
+        });
+        const pulled = (await resp.json()) as {
+          ok?: boolean;
+          rows?: Record<string, unknown>[];
+          error?: string;
+        };
+        if (!pulled.ok) {
+          res.status(502).json({
+            error: pulled.error || 'Could not read Certificates tab from Google Sheet.',
+          });
+          return;
+        }
+        const sheetRows = Array.isArray(pulled.rows) ? pulled.rows : [];
+        totalSheetRows = sheetRows.length;
+        const newlySigned: StoredRecord[] = [];
+        const base = (vault.config.baseUrl || 'https://verify-megathil.netlify.app/')
+          .trim()
+          .replace(/[?#].*$/, '')
+          .replace(/\/+$/, '');
+
+        for (const rawRow of sheetRows) {
+          const cid = String(rawRow['Certificate ID'] || '').trim();
+          if (!cid) continue;
+          const slug = slugifyId(cid);
+          const rawStatus = String(rawRow['Status'] || 'valid').trim().toLowerCase();
+          const status: 'valid' | 'revoked' = rawStatus === 'revoked' ? 'revoked' : 'valid';
+          const existing = existingBySlug.get(slug);
+          if (existing) {
+            existing.status = status;
+            if (!existing.pqSig && existing.token) {
+              const ep = existing.token.split('.');
+              if (ep.length === 2) {
+                try {
+                  const pBytes = fromBase64Url(ep[0]);
+                  const sBytes = fromBase64Url(ep[1]);
+                  if (
+                    sBytes.length === 64 &&
+                    edPub.length === 32 &&
+                    nacl.sign.detached.verify(pBytes, sBytes, edPub)
+                  ) {
+                    existing.pqSig = toBase64Url(ml_dsa65.sign(pBytes, pqSecret));
+                    existing.sigAlg = 'Ed25519+ML-DSA-65';
+                    upgraded += 1;
+                  }
+                } catch {
+                  // ignore
+                }
+              }
+            }
+            continue;
+          }
+
+          // Build clean public fields from Public JSON / Data + standard safe columns
+          const pub: Record<string, string> = {};
+          const jsonText = String(rawRow['Public JSON'] || rawRow['Data'] || '').trim();
+          if (jsonText.startsWith('{')) {
+            try {
+              const parsed = JSON.parse(jsonText) as Record<string, unknown>;
+              Object.keys(parsed).forEach((k) => {
+                if (parsed[k] != null && String(parsed[k]).trim() !== '') {
+                  pub[k] = String(parsed[k]).trim();
+                }
+              });
+            } catch {
+              // ignore bad JSON
+            }
+          }
+          ['Student Name', 'Department', 'Year', 'Program', 'Course', 'Event'].forEach((k) => {
+            if (rawRow[k] != null && String(rawRow[k]).trim() !== '' && !pub[k]) {
+              pub[k] = String(rawRow[k]).trim();
+            }
+          });
+
+          const templateId = String(rawRow['Template'] || 'megathil').trim() || 'megathil';
+          const issuedAt = String(
+            rawRow['Issued At'] || rawRow['Issued Date'] || rawRow['Issued'] || ''
+          ).trim();
+          const sheetToken = String(rawRow['Signature Token'] || '').trim();
+          const verifyUrl =
+            String(rawRow['Verify URL'] || '').trim() ||
+            `${base}/?id=${encodeURIComponent(cid)}`;
+
+          let rec: StoredRecord | null = null;
+          if (sheetToken.includes('.')) {
+            const tp = sheetToken.split('.');
+            if (tp.length === 2) {
+              try {
+                const pBytes = fromBase64Url(tp[0]);
+                const sBytes = fromBase64Url(tp[1]);
+                if (
+                  sBytes.length === 64 &&
+                  edPub.length === 32 &&
+                  nacl.sign.detached.verify(pBytes, sBytes, edPub)
+                ) {
+                  rec = {
+                    id: cid,
+                    slug,
+                    row: { ...pub, 'Certificate ID': cid, 'Issued Date': issuedAt },
+                    publicFields: pub,
+                    templateId,
+                    issuedAt,
+                    token: sheetToken,
+                    pqSig: toBase64Url(ml_dsa65.sign(pBytes, pqSecret)),
+                    sigAlg: 'Ed25519+ML-DSA-65',
+                    verifyUrl,
+                    status,
+                  };
+                }
+              } catch {
+                // fall through to fresh hybrid signing
+              }
+            }
+          }
+
+          if (!rec) {
+            rec = signRecordServer(vault, {
+              id: cid,
+              row: pub,
+              templateId,
+              issuedAt,
+              qrMode: 'short',
+              status,
+              preserveAllFields: true,
+            });
+            rec.verifyUrl = verifyUrl;
+          }
+
+          existingBySlug.set(slug, rec);
+          newlySigned.push(rec);
+          importedFromSheet += 1;
+        }
+
+        if (newlySigned.length > 0) {
+          let sheetBatch = vault.batches.find((b) => b.id === 'sheet-pq-upgrade');
+          if (!sheetBatch) {
+            sheetBatch = {
+              id: 'sheet-pq-upgrade',
+              title: 'Google Sheet Post-Quantum Upgrade',
+              templateId: newlySigned[0].templateId || 'megathil',
+              templateName: 'Synced Google Sheet Certificates',
+              createdById: u.id,
+              createdByName: u.name,
+              createdByEmail: u.email,
+              createdAt: new Date().toISOString(),
+              count: 0,
+              syncedToSheet: true,
+              syncedAt: new Date().toISOString(),
+              records: [],
+            };
+            vault.batches.push(sheetBatch);
+          }
+          sheetBatch.records.push(...newlySigned);
+          sheetBatch.count = sheetBatch.records.length;
+          sheetBatch.syncedAt = new Date().toISOString();
+        }
+      }
+
       await saveVault(vault);
-      res.json({ ok: true, upgraded, skipped });
+      res.json({ ok: true, upgraded, importedFromSheet, totalSheetRows, skipped });
     })
   );
 

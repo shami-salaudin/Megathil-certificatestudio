@@ -347,21 +347,34 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     setFeedback('Rotated hybrid Ed25519 + ML-DSA-65 keypairs on server. Re-deploy Netlify ZIP for new batches.');
   };
 
-  const handleUpgradeLegacyPq = async () => {
+  const handleUpgradeLegacyPq = async (importFromSheet = false) => {
     setBusy(true);
     setFeedback(null);
     try {
       const res = await fetch('/api/admin/keys/upgrade-pq', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${authToken}` },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ importFromSheet }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Could not upgrade legacy records.');
       await loadAdminData();
+      const parts: string[] = [];
+      if (data.upgraded > 0) {
+        parts.push(`Upgraded ${data.upgraded} vault certificate(s)`);
+      }
+      if (importFromSheet) {
+        parts.push(
+          `imported & PQ-signed ${data.importedFromSheet || 0} Google Sheet certificate(s) out of ${data.totalSheetRows || 0} total rows`
+        );
+      }
       setFeedback(
-        `Upgraded ${data.upgraded} existing certificate(s) with ML-DSA-65 post-quantum signatures${
+        `${parts.join(' and ') || 'All existing certificates are already PQ-protected'}${
           data.skipped ? ` (${data.skipped} skipped — signed by an older key)` : ''
-        }. Re-deploy Netlify ZIP to publish them.`
+        }. Next, deploy the Netlify verification site to publish them.`
       );
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : 'Upgrade failed.');
@@ -934,19 +947,46 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
             )}
           </div>
 
-          {typeof config.legacyRecordCount === 'number' && config.legacyRecordCount > 0 && (
-            <div className="p-3.5 bg-violet-50/70 border border-violet-200 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs">
-              <span className="text-violet-900">
-                <strong>{config.legacyRecordCount}</strong> existing certificate(s) predate ML-DSA-65 and are currently protected by Ed25519 only.
-              </span>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={handleUpgradeLegacyPq}
-                className="px-3.5 py-1.5 rounded-lg bg-[#6d28f5] text-white font-semibold hover:bg-[#5b21b6] disabled:opacity-50 whitespace-nowrap cursor-pointer"
-              >
-                Upgrade Existing to PQ
-              </button>
+          {((typeof config.legacyRecordCount === 'number' && config.legacyRecordCount > 0) ||
+            config.sheetUrlConfigured) && (
+            <div className="p-4 bg-violet-50/70 border border-violet-200 rounded-xl space-y-3 text-xs">
+              <p className="text-violet-950 leading-relaxed">
+                {config.legacyRecordCount ? (
+                  <>
+                    <strong>{config.legacyRecordCount}</strong> certificate(s) inside the Studio vault predate ML-DSA-65.
+                  </>
+                ) : (
+                  <>All certificates in the Studio vault are PQ-protected.</>
+                )}{' '}
+                {config.sheetUrlConfigured && (
+                  <>
+                    Your live Google Sheet certificates stay untouched (no Sheet edits, no printed QR changes)—click{' '}
+                    <strong>Import &amp; Upgrade Google Sheet to PQ</strong> to pull all 500+ Sheet certificates and dual-sign them for your Netlify verification site.
+                  </>
+                )}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                {typeof config.legacyRecordCount === 'number' && config.legacyRecordCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleUpgradeLegacyPq(false)}
+                    className="px-3.5 py-2 rounded-lg bg-white border border-violet-300 text-violet-900 font-semibold hover:bg-violet-100/60 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                  >
+                    Upgrade Vault Only ({config.legacyRecordCount})
+                  </button>
+                )}
+                {config.sheetUrlConfigured && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleUpgradeLegacyPq(true)}
+                    className="px-4 py-2 rounded-lg bg-[#6d28f5] text-white font-semibold hover:bg-[#5b21b6] disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                  >
+                    {busy ? 'Upgrading...' : 'Import & Upgrade Google Sheet to PQ'}
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
