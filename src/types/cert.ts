@@ -107,6 +107,8 @@ export interface SignedCertificate {
   templateId: string;
   issuedAt: string;
   token: string;
+  pqSig?: string;
+  sigAlg?: 'Ed25519+ML-DSA-65' | 'Ed25519';
   verifyUrl: string;
   status: 'valid' | 'revoked';
 }
@@ -157,6 +159,9 @@ export interface AdminConfigView {
   netlifySiteIdMask: string;
   keyId: string;
   publicKeyB64: string;
+  pqAlg?: string;
+  pqPublicKeyB64?: string;
+  legacyRecordCount?: number;
   keyCreatedAt: string;
   webhookUrl: string;
 }
@@ -197,6 +202,8 @@ export interface VerificationResult {
   headline: string;
   detail: string;
   payload?: SignedPayload;
+  signatureAlg?: 'Ed25519+ML-DSA-65' | 'Ed25519';
+  pqVerified?: boolean;
   checkedAt: string;
 }
 

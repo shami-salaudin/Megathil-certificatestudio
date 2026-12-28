@@ -252,6 +252,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       const zipBlob = await buildNetlifyZipBlob({
         site: bundle.site,
         publicKeyB64: bundle.publicKeyB64,
+        pqPublicKeyB64: bundle.pqPublicKeyB64,
         templates,
         records: bundle.records,
       });
@@ -343,7 +344,30 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       headers: { Authorization: `Bearer ${authToken}` },
     });
     await loadAdminData();
-    setFeedback('Rotated Ed25519 keypair on server. Re-deploy Netlify ZIP & Code.gs for new batches.');
+    setFeedback('Rotated hybrid Ed25519 + ML-DSA-65 keypairs on server. Re-deploy Netlify ZIP for new batches.');
+  };
+
+  const handleUpgradeLegacyPq = async () => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/admin/keys/upgrade-pq', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not upgrade legacy records.');
+      await loadAdminData();
+      setFeedback(
+        `Upgraded ${data.upgraded} existing certificate(s) with ML-DSA-65 post-quantum signatures${
+          data.skipped ? ` (${data.skipped} skipped — signed by an older key)` : ''
+        }. Re-deploy Netlify ZIP to publish them.`
+      );
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Upgrade failed.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleCreateLmsKey = async () => {
@@ -865,43 +889,77 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
         <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4 max-w-2xl">
           <div className="flex items-start justify-between gap-4">
             <div className="flex items-center gap-2">
-              <KeyRound className="w-5 h-5 text-indigo-600" />
+              <KeyRound className="w-5 h-5 text-[#6d28f5]" />
               <div>
-                <h2 className="text-base font-semibold text-slate-900">
-                  Admin-Only Ed25519 Signing Key Vault
+                <h2 className="text-base font-semibold text-[#071b52]">
+                  Hybrid Post-Quantum Key Vault (Ed25519 + ML-DSA-65)
                 </h2>
                 <p className="text-xs text-slate-600 mt-0.5">
-                  The private signing key stays strictly on the server. Neither Certificate Managers nor public Netlify visitors ever see these keys.
+                  Every new certificate is dual-signed with classical Ed25519 and NIST FIPS 204 ML-DSA-65. Private keys remain strictly on the server.
                 </p>
               </div>
             </div>
           </div>
 
-          <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-2 text-xs">
-            <div className="flex justify-between">
+          <div className="p-4 bg-[#f8faff] border border-slate-200 rounded-xl space-y-2.5 text-xs">
+            <div className="flex justify-between gap-4">
+              <span className="text-slate-500">Algorithm Suite</span>
+              <span className="font-mono font-semibold text-[#0d9488]">
+                Ed25519 + {config.pqAlg || 'ML-DSA-65'} (FIPS 204)
+              </span>
+            </div>
+            <div className="flex justify-between gap-4">
               <span className="text-slate-500">Active Key ID</span>
               <span className="font-mono font-semibold text-slate-900">{config.keyId}</span>
             </div>
-            <div className="flex justify-between">
+            <div className="flex justify-between gap-4">
               <span className="text-slate-500">Created</span>
               <span className="tabular-nums text-slate-700">{config.keyCreatedAt}</span>
             </div>
             <div className="pt-2 border-t border-slate-200">
-              <div className="text-slate-500 mb-1">Public Verification Key (Server/Bundle only)</div>
+              <div className="text-slate-500 mb-1">Ed25519 Public Verification Key (32 bytes)</div>
               <div className="font-mono text-[11px] break-all text-slate-900 select-all">
                 {config.publicKeyB64}
               </div>
             </div>
+            {config.pqPublicKeyB64 && (
+              <div className="pt-2 border-t border-slate-200">
+                <div className="text-slate-500 mb-1">
+                  ML-DSA-65 Post-Quantum Public Key (1,952 bytes)
+                </div>
+                <div className="font-mono text-[10px] break-all text-slate-700 select-all max-h-24 overflow-y-auto bg-white p-2 rounded border border-slate-200">
+                  {config.pqPublicKeyB64}
+                </div>
+              </div>
+            )}
           </div>
 
-          <button
-            type="button"
-            onClick={handleRotateKey}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-800 hover:bg-slate-50"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            Rotate Ed25519 Keypair
-          </button>
+          {typeof config.legacyRecordCount === 'number' && config.legacyRecordCount > 0 && (
+            <div className="p-3.5 bg-violet-50/70 border border-violet-200 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs">
+              <span className="text-violet-900">
+                <strong>{config.legacyRecordCount}</strong> existing certificate(s) predate ML-DSA-65 and are currently protected by Ed25519 only.
+              </span>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleUpgradeLegacyPq}
+                className="px-3.5 py-1.5 rounded-lg bg-[#6d28f5] text-white font-semibold hover:bg-[#5b21b6] disabled:opacity-50 whitespace-nowrap cursor-pointer"
+              >
+                Upgrade Existing to PQ
+              </button>
+            </div>
+          )}
+
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={handleRotateKey}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Rotate Hybrid Keypairs
+            </button>
+          </div>
         </section>
       )}
 

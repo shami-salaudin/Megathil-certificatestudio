@@ -313,6 +313,14 @@ export const VerifyWorkspace: React.FC<VerifyWorkspaceProps> = ({
                     {result.payload.iss}
                   </dd>
                 </div>
+                <div className="p-3 rounded-xl bg-[#f8faff] border border-slate-200/80">
+                  <dt className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Security
+                  </dt>
+                  <dd className="text-sm font-semibold text-[#0d9488] mt-1">
+                    {result.pqVerified ? 'Ed25519 + ML-DSA-65' : 'Ed25519'}
+                  </dd>
+                </div>
                 {Object.entries(result.payload.d).map(([k, v]) => (
                   <div
                     key={k}

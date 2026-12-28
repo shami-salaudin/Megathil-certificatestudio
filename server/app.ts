@@ -4,6 +4,7 @@ import path from 'node:path';
 import { getStore } from '@netlify/blobs';
 import express from 'express';
 import nacl from 'tweetnacl';
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const VAULT_FILE = path.join(DATA_DIR, 'vault.json');
@@ -42,6 +43,8 @@ export interface StoredRecord {
   templateId: string;
   issuedAt: string;
   token: string;
+  pqSig?: string;
+  sigAlg?: 'Ed25519+ML-DSA-65' | 'Ed25519';
   verifyUrl: string;
   status: 'valid' | 'revoked';
 }
@@ -62,6 +65,9 @@ export interface VaultData {
     keyId: string;
     publicKeyB64: string;
     secretKeyB64: string;
+    pqAlg?: 'ML-DSA-65';
+    pqPublicKeyB64?: string;
+    pqSecretKeyB64?: string;
     createdAt: string;
   };
   templates: Record<string, unknown>[];
@@ -106,12 +112,23 @@ function computeKeyId(pub: Uint8Array): string {
   return crypto.createHash('sha256').update(pub).digest('hex').slice(0, 8).toUpperCase();
 }
 
-function createEd25519Key() {
+function createMlDsa65KeyPair() {
+  const pq = ml_dsa65.keygen();
+  return {
+    pqAlg: 'ML-DSA-65' as const,
+    pqPublicKeyB64: toBase64Url(pq.publicKey),
+    pqSecretKeyB64: toBase64Url(pq.secretKey),
+  };
+}
+
+function createHybridSigningKey() {
   const kp = nacl.sign.keyPair();
+  const pq = createMlDsa65KeyPair();
   return {
     keyId: computeKeyId(kp.publicKey),
     publicKeyB64: toBase64Url(kp.publicKey),
     secretKeyB64: toBase64Url(kp.secretKey),
+    ...pq,
     createdAt: new Date().toISOString().slice(0, 10),
   };
 }
@@ -148,7 +165,7 @@ function createInitialVault(): VaultData {
   return {
     sessionSecret: crypto.randomBytes(32).toString('hex'),
     users: [],
-    signingKey: createEd25519Key(),
+    signingKey: createHybridSigningKey(),
     templates: [],
     batches: [],
     lmsApiKeys: [],
@@ -168,12 +185,22 @@ function createInitialVault(): VaultData {
   };
 }
 
-function normalizeVault(raw: Partial<VaultData>): VaultData {
+function normalizeVault(raw: Partial<VaultData>): { vault: VaultData; migrated: boolean } {
   const fallback = createInitialVault();
-  return {
+  let migrated = !raw.sessionSecret;
+  let signingKey = raw.signingKey || fallback.signingKey;
+  if (!signingKey.pqPublicKeyB64 || !signingKey.pqSecretKeyB64 || signingKey.pqAlg !== 'ML-DSA-65') {
+    const pq = createMlDsa65KeyPair();
+    signingKey = {
+      ...signingKey,
+      ...pq,
+    };
+    migrated = true;
+  }
+  const vault: VaultData = {
     sessionSecret: raw.sessionSecret || fallback.sessionSecret,
     users: Array.isArray(raw.users) ? raw.users : [],
-    signingKey: raw.signingKey || fallback.signingKey,
+    signingKey,
     templates: Array.isArray(raw.templates) ? raw.templates : [],
     batches: Array.isArray(raw.batches) ? raw.batches : [],
     lmsApiKeys: Array.isArray(raw.lmsApiKeys) ? raw.lmsApiKeys : [],
@@ -182,6 +209,7 @@ function normalizeVault(raw: Partial<VaultData>): VaultData {
       ...(raw.config || {}),
     },
   };
+  return { vault, migrated };
 }
 
 function getBlobsStore() {
@@ -208,8 +236,8 @@ async function loadVault(): Promise<VaultData> {
     const store = getBlobsStore();
     const stored = (await store.get('vault.json', { type: 'json' })) as Partial<VaultData> | null;
     if (stored && typeof stored === 'object') {
-      const normalized = normalizeVault(stored);
-      if (!stored.sessionSecret) {
+      const { vault: normalized, migrated } = normalizeVault(stored);
+      if (migrated) {
         await store.setJSON('vault.json', normalized);
       }
       return normalized;
@@ -229,8 +257,8 @@ async function loadVault(): Promise<VaultData> {
   if (fs.existsSync(VAULT_FILE)) {
     try {
       const raw = JSON.parse(fs.readFileSync(VAULT_FILE, 'utf8')) as Partial<VaultData>;
-      const normalized = normalizeVault(raw);
-      if (!raw.sessionSecret) {
+      const { vault: normalized, migrated } = normalizeVault(raw);
+      if (migrated) {
         fs.writeFileSync(VAULT_FILE, JSON.stringify(normalized, null, 2), 'utf8');
       }
       return normalized;
@@ -370,6 +398,16 @@ function signRecordServer(
   const secretBytes = fromBase64Url(vault.signingKey.secretKeyB64);
   const sigBytes = nacl.sign.detached(payloadBytes, secretBytes);
   const token = `${toBase64Url(payloadBytes)}.${toBase64Url(sigBytes)}`;
+
+  let pqSig: string | undefined;
+  let sigAlg: 'Ed25519+ML-DSA-65' | 'Ed25519' = 'Ed25519';
+  if (vault.signingKey.pqSecretKeyB64 && vault.signingKey.pqAlg === 'ML-DSA-65') {
+    const pqSecretBytes = fromBase64Url(vault.signingKey.pqSecretKeyB64);
+    const pqSigBytes = ml_dsa65.sign(payloadBytes, pqSecretBytes);
+    pqSig = toBase64Url(pqSigBytes);
+    sigAlg = 'Ed25519+ML-DSA-65';
+  }
+
   const base = (vault.config.baseUrl || 'https://verify-megathil.netlify.app/')
     .trim()
     .replace(/[?#].*$/, '')
@@ -387,6 +425,8 @@ function signRecordServer(
     templateId: params.templateId,
     issuedAt: params.issuedAt,
     token,
+    ...(pqSig ? { pqSig } : {}),
+    sigAlg,
     verifyUrl,
     status: params.status === 'revoked' ? 'revoked' : 'valid',
   };
@@ -1412,6 +1452,12 @@ export function createStudioApp() {
       netlifySiteIdMask: nfSite ? `${nfSite.slice(0, 8)}...` : '',
       keyId: vault.signingKey.keyId,
       publicKeyB64: vault.signingKey.publicKeyB64,
+      pqAlg: vault.signingKey.pqAlg || 'ML-DSA-65',
+      pqPublicKeyB64: vault.signingKey.pqPublicKeyB64 || '',
+      legacyRecordCount: vault.batches.reduce(
+        (acc, b) => acc + b.records.filter((r) => !r.pqSig).length,
+        0
+      ),
       keyCreatedAt: vault.signingKey.createdAt,
       webhookUrl: vault.config.webhookUrl,
     });
@@ -1458,13 +1504,63 @@ export function createStudioApp() {
     requireAdmin,
     wrap(async (_req, res) => {
       const vault = await loadVault();
-      vault.signingKey = createEd25519Key();
+      vault.signingKey = createHybridSigningKey();
       await saveVault(vault);
       res.json({
         keyId: vault.signingKey.keyId,
         publicKeyB64: vault.signingKey.publicKeyB64,
+        pqAlg: vault.signingKey.pqAlg,
+        pqPublicKeyB64: vault.signingKey.pqPublicKeyB64,
         keyCreatedAt: vault.signingKey.createdAt,
       });
+    })
+  );
+
+  apiRouter.post(
+    '/admin/keys/upgrade-pq',
+    requireAdmin,
+    wrap(async (_req, res) => {
+      const vault = await loadVault();
+      if (!vault.signingKey.pqSecretKeyB64 || !vault.signingKey.pqPublicKeyB64) {
+        const pq = createMlDsa65KeyPair();
+        vault.signingKey = { ...vault.signingKey, ...pq };
+      }
+      const edPub = fromBase64Url(vault.signingKey.publicKeyB64);
+      const pqSecret = fromBase64Url(vault.signingKey.pqSecretKeyB64!);
+      let upgraded = 0;
+      let skipped = 0;
+
+      for (const batch of vault.batches) {
+        for (const rec of batch.records) {
+          if (rec.pqSig) continue;
+          const parts = String(rec.token || '').split('.');
+          if (parts.length !== 2) {
+            skipped += 1;
+            continue;
+          }
+          try {
+            const pBytes = fromBase64Url(parts[0]);
+            const sBytes = fromBase64Url(parts[1]);
+            const edValid =
+              sBytes.length === 64 &&
+              edPub.length === 32 &&
+              nacl.sign.detached.verify(pBytes, sBytes, edPub);
+            if (!edValid) {
+              skipped += 1;
+              continue;
+            }
+            const pqSigBytes = ml_dsa65.sign(pBytes, pqSecret);
+            rec.pqSig = toBase64Url(pqSigBytes);
+            rec.sigAlg = 'Ed25519+ML-DSA-65';
+            upgraded += 1;
+          } catch {
+            skipped += 1;
+          }
+        }
+      }
+
+      await saveVault(vault);
+      res.json({ ok: true, upgraded, skipped });
     })
   );
 
@@ -2161,6 +2257,8 @@ export function createStudioApp() {
         sheetApiUrl: vault.config.googleScriptUrl,
       },
       publicKeyB64: vault.signingKey.publicKeyB64,
+      pqAlg: vault.signingKey.pqAlg || 'ML-DSA-65',
+      pqPublicKeyB64: vault.signingKey.pqPublicKeyB64 || '',
       records: allRecords,
     });
   });
@@ -2377,19 +2475,67 @@ export function createStudioApp() {
         });
         return;
       }
+      let edVerified = false;
+      let pqVerified = false;
+      let sigAlg: 'Ed25519+ML-DSA-65' | 'Ed25519' = 'Ed25519';
+
+      if (found.token) {
+        const parts = found.token.split('.');
+        if (parts.length === 2) {
+          try {
+            const pBytes = fromBase64Url(parts[0]);
+            const sBytes = fromBase64Url(parts[1]);
+            const edPub = fromBase64Url(vault.signingKey.publicKeyB64);
+            edVerified =
+              sBytes.length === 64 &&
+              edPub.length === 32 &&
+              nacl.sign.detached.verify(pBytes, sBytes, edPub);
+
+            if (found.pqSig && vault.signingKey.pqPublicKeyB64) {
+              const pqSigBytes = fromBase64Url(found.pqSig);
+              const pqPubBytes = fromBase64Url(vault.signingKey.pqPublicKeyB64);
+              pqVerified =
+                pqSigBytes.length === 3309 &&
+                pqPubBytes.length === 1952 &&
+                ml_dsa65.verify(pqSigBytes, pBytes, pqPubBytes);
+              sigAlg = 'Ed25519+ML-DSA-65';
+              if (!edVerified || !pqVerified) {
+                res.json({
+                  valid: false,
+                  status: 'tampered',
+                  headline: 'Certificate verification failed',
+                  detail: 'Hybrid Ed25519 + ML-DSA-65 signature check failed for this record.',
+                  signatureAlg: sigAlg,
+                  pqVerified,
+                  checkedAt,
+                });
+                return;
+              }
+            }
+          } catch {
+            // fall through to standard response if Sheet record lacked full token
+          }
+        }
+      }
+
       res.json({
         valid: true,
         status: 'valid',
         headline: `Digitally verified by ${vault.config.orgName}`,
-        detail: `Certificate ID ${found.id} is genuine and active.`,
+        detail:
+          sigAlg === 'Ed25519+ML-DSA-65' && pqVerified
+            ? `Certificate ID ${found.id} passed hybrid Ed25519 + ML-DSA-65 (FIPS 204) post-quantum verification.`
+            : `Certificate ID ${found.id} is genuine and active.`,
         payload: {
           v: 1,
           id: found.id,
           t: found.templateId,
           iss: found.issuedAt,
-          k: '',
+          k: found.pqSig ? vault.signingKey.keyId : '',
           d: found.publicFields,
         },
+        signatureAlg: sigAlg,
+        pqVerified,
         checkedAt,
       });
     })

@@ -21,19 +21,22 @@ function buildPublicNetlifyHtml(params: {
   allowDownloads: boolean;
   sheetApiUrl: string;
   publicKeyB64: string;
+  pqPublicKeyB64?: string;
   logoDataUrl?: string;
 }): string {
   const org = escapeHtml(params.orgName || 'Megathil');
   const logoSrc = params.logoDataUrl || './assets/megathil.png';
   const contactEmail = 'contactus@megathil.com';
 
-  // Public key stays embedded silently in runtime JS for cryptographic checks — never shown in UI
+  // Public keys stay embedded silently in runtime JS for cryptographic checks — never shown in UI
   const bootConfig = JSON.stringify({
     orgName: params.orgName || 'Megathil',
     baseUrl: params.baseUrl || 'https://verify-megathil.netlify.app/',
     sheetApiUrl: (params.sheetApiUrl || '').trim(),
     allowDownloads: params.allowDownloads !== false,
     _pk: params.publicKeyB64,
+    _pqPk: params.pqPublicKeyB64 || '',
+    _pqAlg: 'ML-DSA-65',
   });
 
   return `<!doctype html>
@@ -1135,7 +1138,7 @@ function buildPublicNetlifyHtml(params: {
         <div class="trust-row">
           <span class="trust-item">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-            Ed25519 signed
+            Ed25519 + ML-DSA-65 quantum-safe
           </span>
           <span class="trust-dot">·</span>
           <span class="trust-item">Live revocation check</span>
@@ -1195,7 +1198,7 @@ function buildPublicNetlifyHtml(params: {
         <span class="footer-logo-box">
           <img src="${logoSrc}" alt="${org}" referrerpolicy="no-referrer" />
         </span>
-        <span class="footer-meta">Protected by Ed25519 digital signatures · <span id="checked-at">Verified Registry</span></span>
+        <span class="footer-meta">Protected by Ed25519 + ML-DSA-65 (FIPS 204) hybrid signatures · <span id="checked-at">Verified Registry</span></span>
       </div>
       <span>Support: <a href="mailto:${contactEmail}">${contactEmail}</a></span>
     </div>
@@ -1260,6 +1263,7 @@ function buildPublicNetlifyHtml(params: {
   <div class="confetti-layer" id="confetti-layer" aria-hidden="true"></div>
 
   <script src="./vendor/nacl-fast.min.js"></script>
+  <script src="./vendor/mldsa65.min.js"></script>
   <script src="./vendor/jspdf.umd.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
   <script>
@@ -1372,7 +1376,7 @@ function buildPublicNetlifyHtml(params: {
           if (sr.ok) {
             var shard = await sr.json();
             var rec = shard[slug(id)];
-            if (rec) return { found: true, _source: 'static', id: rec.id, status: rec.status || 'valid', t: rec.t, issued: rec.iss, verifyUrl: rec.verifyUrl, token: rec.token || '', row: rec.d };
+            if (rec) return { found: true, _source: 'static', id: rec.id, status: rec.status || 'valid', t: rec.t, issued: rec.iss, verifyUrl: rec.verifyUrl, token: rec.token || '', pqSig: rec.pqSig || '', sigAlg: rec.sigAlg || '', row: rec.d };
           }
         } catch (e) {}
         return null;
@@ -1392,9 +1396,24 @@ function buildPublicNetlifyHtml(params: {
         if (!rec || !rec.token || !window.nacl || !CFG._pk) return true;
         try {
           var tp = rec.token.split('.');
-          return window.nacl.sign.detached.verify(b64uToBytes(tp[0]), b64uToBytes(tp[1]), b64uToBytes(CFG._pk));
-        } catch (e) {
+          var pBytes = b64uToBytes(tp[0]);
+          var sBytes = b64uToBytes(tp[1]);
+          var edOk = sBytes.length === 64 && window.nacl.sign.detached.verify(pBytes, sBytes, b64uToBytes(CFG._pk));
+          if (!edOk) return false;
+          if (rec.pqSig && CFG._pqPk) {
+            if (!window.mgtPq || typeof window.mgtPq.verify65 !== 'function') return false;
+            var pqSigBytes = b64uToBytes(rec.pqSig);
+            var pqPubBytes = b64uToBytes(CFG._pqPk);
+            if (pqSigBytes.length !== 3309 || pqPubBytes.length !== 1952) return false;
+            var pqOk = window.mgtPq.verify65(pqSigBytes, pBytes, pqPubBytes);
+            if (!pqOk) return false;
+            rec._verifiedAlg = 'Ed25519 + ML-DSA-65';
+          } else {
+            rec._verifiedAlg = 'Ed25519';
+          }
           return true;
+        } catch (e) {
+          return false;
         }
       }
 
@@ -1875,7 +1894,7 @@ function buildPublicNetlifyHtml(params: {
         // Fast path (~50-150ms): verified from static CDN immediately, then live revocation confirmed in background
         if (staticRec && verifyRecordSig(staticRec) && staticRec.status !== 'revoked') {
           var sRow = Object.assign({ 'Certificate ID': staticRec.id, 'Issued Date': staticRec.issued || '' }, staticRec.row || {});
-          var sMeta = [['Certificate ID', staticRec.id], ['Issued Date', staticRec.issued || '—'], ['Status', 'Verified & Active']];
+          var sMeta = [['Certificate ID', staticRec.id], ['Issued Date', staticRec.issued || '—'], ['Status', 'Verified & Active'], ['Security', staticRec._verifiedAlg || 'Ed25519']];
           Object.keys(staticRec.row || {}).forEach(function (k) { sMeta.push([k, staticRec.row[k]]); });
           var sQr = staticRec.verifyUrl || ((CFG.baseUrl || location.origin).replace(/\\/+$/, '') + '/?id=' + encodeURIComponent(staticRec.id));
           var sTpl = await resolveTemplate(staticRec.t, templates);
@@ -1899,13 +1918,17 @@ function buildPublicNetlifyHtml(params: {
         var rec = await sheetPromise || staticRec;
         if (mySeq !== currentVerifySeq) return;
         if (!rec) { showResult(false, 'Certificate not found', 'No certificate matching "' + cleanId + '" was found in our records.', [], null, null, '', ''); return; }
+        if (staticRec && staticRec.pqSig && !rec.pqSig) {
+          rec.pqSig = staticRec.pqSig;
+          rec.sigAlg = staticRec.sigAlg;
+        }
         if (!verifyRecordSig(rec)) {
-          showResult(false, 'Certificate signature mismatch', 'Record signature could not be verified.', [['Certificate ID', rec.id]], null, null, '', '');
+          showResult(false, 'Certificate signature mismatch', 'Hybrid signature check failed — record could not be verified.', [['Certificate ID', rec.id]], null, null, '', '');
           return;
         }
         if (rec.status === 'revoked') { showResult(false, 'This certificate has been revoked', 'Certificate ID ' + rec.id + ' is no longer valid.', [['Certificate ID', rec.id]], null, null, '', ''); return; }
         var row2 = Object.assign({ 'Certificate ID': rec.id, 'Issued Date': rec.issued || '' }, rec.row || {});
-        var meta2 = [['Certificate ID', rec.id], ['Issued Date', rec.issued || '—'], ['Status', 'Verified & Active']];
+        var meta2 = [['Certificate ID', rec.id], ['Issued Date', rec.issued || '—'], ['Status', 'Verified & Active'], ['Security', rec._verifiedAlg || 'Ed25519']];
         Object.keys(rec.row || {}).forEach(function (k) { meta2.push([k, rec.row[k]]); });
         var qrFinal = rec.verifyUrl || ((CFG.baseUrl || location.origin).replace(/\\/+$/, '') + '/?id=' + encodeURIComponent(rec.id));
         var matchedTpl2 = await resolveTemplate(rec.t, templates);
@@ -1978,10 +2001,11 @@ export async function buildNetlifyZipBlob(params: {
     sheetApiUrl: string;
   };
   publicKeyB64: string;
+  pqPublicKeyB64?: string;
   templates: CertTemplate[];
   records: SignedCertificate[];
 }): Promise<Blob> {
-  const { site, publicKeyB64, templates, records } = params;
+  const { site, publicKeyB64, pqPublicKeyB64, templates, records } = params;
   const zip = new JSZip();
 
   let logoDataUrl = '';
@@ -2010,10 +2034,19 @@ export async function buildNetlifyZipBlob(params: {
     buildPublicNetlifyHtml({
       ...site,
       publicKeyB64,
+      pqPublicKeyB64,
       logoDataUrl,
     })
   );
   zip.file('vendor/nacl-fast.min.js', naclFastRaw);
+  try {
+    const pqRes = await fetch('/vendor/mldsa65.min.js');
+    if (pqRes.ok) {
+      zip.file('vendor/mldsa65.min.js', await pqRes.text());
+    }
+  } catch {
+    // non-fatal if absent
+  }
   zip.file('vendor/jspdf.umd.min.js', jsPdfRaw);
   zip.file(
     '_headers',
@@ -2042,6 +2075,8 @@ export async function buildNetlifyZipBlob(params: {
       iss: r.issuedAt,
       verifyUrl: r.verifyUrl,
       token: r.token,
+      ...(r.pqSig ? { pqSig: r.pqSig } : {}),
+      sigAlg: r.sigAlg || (r.pqSig ? 'Ed25519+ML-DSA-65' : 'Ed25519'),
       d: r.publicFields,
     };
   });
