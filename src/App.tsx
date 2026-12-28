@@ -215,27 +215,42 @@ function StudioShell() {
 
   if (booting) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 text-sm text-slate-600">
-        Loading Megathil CertSign Studio...
+      <div className="min-h-screen flex flex-col items-center justify-center gap-4 bg-[#f6f8fc] text-sm text-slate-600">
+        <img
+          src="/assets/cert/megathil.png"
+          alt="Megathil"
+          referrerPolicy="no-referrer"
+          className="h-12 w-auto object-contain"
+        />
+        <span className="font-medium text-[#0b2d8a]">Loading CertSign Studio...</span>
       </div>
     );
   }
 
   if (bootError) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 p-6">
-        <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-          <h1 className="text-base font-bold text-slate-950 font-display">
-            Studio storage unavailable
-          </h1>
-          <p className="text-xs text-slate-600 leading-relaxed">{bootError}</p>
-          <button
-            type="button"
-            onClick={() => window.location.reload()}
-            className="px-4 py-2 rounded-lg bg-slate-950 text-white text-xs font-semibold hover:bg-slate-800"
-          >
-            Retry
-          </button>
+      <div className="min-h-screen flex items-center justify-center bg-[#f6f8fc] p-6">
+        <div className="max-w-md w-full bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm">
+          <div className="h-1 mgt-spectrum-bar" />
+          <div className="p-6 space-y-4">
+            <img
+              src="/assets/cert/megathil.png"
+              alt="Megathil"
+              referrerPolicy="no-referrer"
+              className="h-9 w-auto object-contain"
+            />
+            <h1 className="text-base font-bold text-slate-950 font-display">
+              Studio storage unavailable
+            </h1>
+            <p className="text-xs text-slate-600 leading-relaxed">{bootError}</p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-4 py-2 rounded-lg mgt-brand-btn text-white text-xs font-semibold transition-all"
+            >
+              Retry
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -272,8 +287,9 @@ function StudioShell() {
         ];
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
-      <header className="bg-white border-b border-slate-200 sticky top-0 z-30">
+    <div className="min-h-screen flex flex-col text-slate-900">
+      <header className="bg-white/95 backdrop-blur border-b border-slate-200/80 sticky top-0 z-30">
+        <div className="h-[3px] w-full mgt-spectrum-bar" />
         <div className="max-w-[1440px] mx-auto px-6 h-16 flex items-center justify-between gap-8">
           <a
             href="#studio"
@@ -281,9 +297,15 @@ function StudioShell() {
               e.preventDefault();
               setTab('studio');
             }}
-            className="text-lg font-extrabold tracking-tight text-slate-950 whitespace-nowrap shrink-0 font-display"
+            className="inline-flex items-center whitespace-nowrap shrink-0"
+            aria-label="Megathil CertSign Studio"
           >
-            Megathil CertSign
+            <img
+              src="/assets/cert/megathil.png"
+              alt="Megathil"
+              referrerPolicy="no-referrer"
+              className="h-9 w-auto object-contain"
+            />
           </a>
 
           <nav className="flex items-center gap-6 overflow-x-auto">
@@ -294,13 +316,16 @@ function StudioShell() {
                   key={item.id}
                   type="button"
                   onClick={() => setTab(item.id)}
-                  className={`text-sm font-medium whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
+                  className={`relative text-sm whitespace-nowrap shrink-0 py-2 transition-colors ${
                     active
-                      ? 'border-indigo-600 text-slate-950 font-semibold'
-                      : 'border-transparent text-slate-600 hover:text-slate-950'
+                      ? 'text-[#0b2d8a] font-semibold'
+                      : 'text-slate-600 font-medium hover:text-[#0b2d8a]'
                   }`}
                 >
                   {item.label}
+                  {active && (
+                    <span className="absolute inset-x-0 bottom-0 h-[2.5px] rounded-full mgt-spectrum-bar" />
+                  )}
                 </button>
               );
             })}
@@ -310,7 +335,7 @@ function StudioShell() {
             <button
               type="button"
               onClick={handleSignOut}
-              className="px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+              className="px-4 py-2 rounded-lg bg-[#0b2d8a] text-white text-xs font-semibold hover:bg-[#071d5c] transition-colors whitespace-nowrap shrink-0"
             >
               Sign Out ({user.role === 'admin' ? 'Admin' : 'Manager'})
             </button>

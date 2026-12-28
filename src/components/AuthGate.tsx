@@ -100,47 +100,59 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 grid grid-cols-1 lg:grid-cols-[1.05fr_1fr] items-stretch">
-      {/* Left institutional panel */}
-      <aside className="bg-slate-950 text-white px-8 py-12 lg:px-16 lg:py-16 flex flex-col justify-between">
-        <div className="font-display font-extrabold text-lg tracking-tight text-white whitespace-nowrap">
-          Megathil CertSign
+    <div className="min-h-screen bg-[#f6f8fc] grid grid-cols-1 lg:grid-cols-[1.05fr_1fr] items-stretch">
+      {/* Left institutional brand panel */}
+      <aside
+        className="relative overflow-hidden text-white px-8 py-12 lg:px-16 lg:py-16 flex flex-col justify-between"
+        style={{
+          background:
+            'radial-gradient(640px 420px at 8% 12%, rgba(15, 184, 156, 0.32), transparent 65%), radial-gradient(560px 420px at 92% 18%, rgba(109, 40, 245, 0.38), transparent 65%), radial-gradient(520px 360px at 80% 95%, rgba(232, 72, 156, 0.24), transparent 65%), linear-gradient(155deg, #071b52 0%, #0b2d8a 58%, #1e1b6e 100%)',
+        }}
+      >
+        <div className="relative z-10 inline-flex items-center self-start bg-white rounded-xl px-4 py-2.5 shadow-lg shadow-slate-950/20">
+          <img
+            src="/assets/cert/megathil.png"
+            alt="Megathil"
+            referrerPolicy="no-referrer"
+            className="h-9 w-auto object-contain"
+          />
         </div>
 
-        <div className="max-w-md space-y-6 my-12 lg:my-0">
+        <div className="relative z-10 max-w-md space-y-6 my-12 lg:my-0">
           <h1
-            className="font-display font-bold text-3xl lg:text-4xl leading-tight tracking-tight text-white"
+            className="font-display font-extrabold text-3xl lg:text-[2.6rem] leading-[1.12] tracking-tight text-white"
             style={{ textWrap: 'balance' }}
           >
             Certificate design, signing, and live verification.
           </h1>
-          <p className="text-sm text-slate-300 leading-relaxed">
+          <p className="text-sm text-blue-100/90 leading-relaxed">
             Design templates, generate print-ready cohorts, and sync issued records directly with your verification registry from one private workspace.
           </p>
 
-          <div className="pt-4 border-t border-slate-800 space-y-3 text-sm text-slate-300">
+          <div className="pt-5 border-t border-white/15 space-y-3.5 text-sm text-blue-50">
             <div className="flex items-baseline gap-3">
-              <span className="font-mono text-xs text-slate-400 tabular-nums">01</span>
+              <span className="font-mono text-xs font-bold text-[#3ef0cc] tabular-nums">01</span>
               <span>Design and save reusable certificate templates</span>
             </div>
             <div className="flex items-baseline gap-3">
-              <span className="font-mono text-xs text-slate-400 tabular-nums">02</span>
+              <span className="font-mono text-xs font-bold text-[#c4b5fd] tabular-nums">02</span>
               <span>Batch-sign cohorts with clean, scannable QR codes</span>
             </div>
             <div className="flex items-baseline gap-3">
-              <span className="font-mono text-xs text-slate-400 tabular-nums">03</span>
+              <span className="font-mono text-xs font-bold text-[#f9a8d4] tabular-nums">03</span>
               <span>Sync issued records and templates automatically</span>
             </div>
           </div>
         </div>
 
-        <p className="text-xs text-slate-400">
+        <p className="relative z-10 text-xs text-blue-200/80">
           Private workspace · Authorized personnel only
         </p>
       </aside>
 
       {/* Right clean access form */}
-      <main className="bg-white flex items-center justify-center px-6 py-12 lg:px-16">
+      <main className="bg-white flex flex-col items-center justify-center px-6 py-12 lg:px-16 relative">
+        <div className="absolute top-0 inset-x-0 h-[3px] mgt-spectrum-bar" />
         <div className="w-full max-w-sm space-y-7">
           <div className="space-y-1.5">
             <h2 className="font-display font-bold text-2xl tracking-tight text-slate-950">
@@ -287,7 +299,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             <button
               type="submit"
               disabled={busy}
-              className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-slate-950 text-white text-sm font-semibold hover:bg-slate-800 disabled:opacity-50 transition-colors"
+              className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg mgt-brand-btn text-white text-sm font-semibold disabled:opacity-50 transition-all shadow-sm"
             >
               <span>
                 {busy

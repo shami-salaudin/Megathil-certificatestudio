@@ -43,28 +43,38 @@ function buildPublicNetlifyHtml(params: {
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="robots" content="noindex, nofollow" />
   <meta name="referrer" content="no-referrer" />
+  <meta name="theme-color" content="#0b2d8a" />
+  <link rel="icon" type="image/png" href="${logoSrc}" />
+  <link rel="apple-touch-icon" href="${logoSrc}" />
   <title>Verify Certificate — ${org}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Cormorant+Garamond:ital,wght@0,400;0,600;0,700;1,400;1,600&family=DM+Sans:wght@400;500;600;700&family=Great+Vibes&family=JetBrains+Mono:wght@400;500;600&family=Lora:ital,wght@0,400;0,600;0,700;1,400&family=Montserrat:wght@400;600;700&family=Playfair+Display:ital,wght@0,600;0,700;1,600&family=Plus+Jakarta+Sans:wght@600;700;800&family=Poppins:wght@400;600;700&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg: #f6f7fb;
+      --bg: #f6f8fd;
       --surface: #ffffff;
-      --ink: #0f172a;
+      --ink: #071b52;
+      --ink-body: #0f172a;
       --ink-2: #334155;
-      --muted: #64748b;
-      --line: #e2e8f0;
-      --navy: #0f172a;
-      --navy-hover: #1e293b;
+      --muted: #5b6b84;
+      --line: #e3e8f2;
+      --mgt-blue: #0b2d8a;
+      --mgt-blue-deep: #071b52;
+      --mgt-teal: #0fb89c;
+      --mgt-teal-dark: #0d9488;
+      --mgt-violet: #6d28f5;
+      --mgt-rose: #e8489c;
+      --mgt-amber: #f59e0b;
       --li: #0a66c2;
       --li-hover: #004182;
-      --ok: #15803d;
-      --ok-bg: #f0fdf4;
-      --ok-line: #bbf7d0;
-      --bad: #b91c1c;
-      --bad-bg: #fef2f2;
-      --bad-line: #fecaca;
+      --ok: #0d9488;
+      --ok-deep: #065f46;
+      --ok-bg: #ecfdf5;
+      --ok-line: #99f6e4;
+      --bad: #be123c;
+      --bad-bg: #fff1f2;
+      --bad-line: #fecdd3;
     }
     * { box-sizing: border-box; }
     html, body { height: 100%; }
@@ -72,28 +82,38 @@ function buildPublicNetlifyHtml(params: {
       margin: 0;
       font-family: "DM Sans", system-ui, -apple-system, sans-serif;
       background:
-        radial-gradient(900px 420px at 50% -120px, rgba(30, 58, 138, 0.06), transparent 70%),
+        radial-gradient(960px 480px at 8% -120px, rgba(15, 184, 156, 0.14), transparent 62%),
+        radial-gradient(900px 460px at 92% -100px, rgba(109, 40, 245, 0.13), transparent 60%),
+        radial-gradient(720px 380px at 50% 4%, rgba(232, 72, 156, 0.06), transparent 65%),
         var(--bg);
-      color: var(--ink);
+      color: var(--ink-body);
       line-height: 1.5;
       -webkit-font-smoothing: antialiased;
       display: flex;
       flex-direction: column;
       min-height: 100vh;
     }
-    .container { width: 100%; max-width: 980px; margin: 0 auto; padding: 0 20px; }
+    .container { width: 100%; max-width: 1020px; margin: 0 auto; padding: 0 20px; }
 
-    /* Minimal logo-only top bar */
+    /* Signature Megathil spectrum ribbon */
+    .spectrum-bar {
+      height: 4px;
+      width: 100%;
+      background: linear-gradient(90deg, #0fb89c 0%, #0b2d8a 34%, #6d28f5 68%, #e8489c 100%);
+    }
+
+    /* Clean logo-only sticky header */
     .topbar {
-      background: rgba(255, 255, 255, 0.94);
-      backdrop-filter: blur(10px);
-      border-bottom: 1px solid var(--line);
+      background: rgba(255, 255, 255, 0.9);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid rgba(11, 45, 138, 0.08);
       position: sticky;
       top: 0;
       z-index: 30;
     }
     .topbar-inner {
-      height: 68px;
+      height: 70px;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -106,7 +126,7 @@ function buildPublicNetlifyHtml(params: {
       flex-shrink: 0;
     }
     .brand-logo img {
-      height: 38px;
+      height: 42px;
       width: auto;
       display: block;
       object-fit: contain;
@@ -114,7 +134,7 @@ function buildPublicNetlifyHtml(params: {
     .topbar-right {
       display: flex;
       align-items: center;
-      gap: 16px;
+      gap: 18px;
       font-size: 13px;
       color: var(--muted);
     }
@@ -122,44 +142,80 @@ function buildPublicNetlifyHtml(params: {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      color: var(--ok);
-      font-weight: 600;
+      color: var(--mgt-teal-dark);
+      font-weight: 700;
       font-size: 12.5px;
       white-space: nowrap;
     }
     .contact-link {
-      color: var(--ink-2);
+      color: var(--mgt-blue);
       text-decoration: none;
-      font-weight: 500;
+      font-weight: 600;
       white-space: nowrap;
     }
-    .contact-link:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 4px; }
+    .contact-link:hover { text-decoration: underline; text-underline-offset: 4px; }
 
-    /* Main centered verify stage */
+    /* Hero stage with subtle geometric dot field */
     main {
       flex: 1;
-      padding: 56px 0 48px;
+      position: relative;
+      padding: 58px 0 64px;
+      overflow-x: clip;
     }
+    .hero-backdrop {
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 440px;
+      pointer-events: none;
+      background-image: radial-gradient(rgba(11, 45, 138, 0.075) 1px, transparent 1px);
+      background-size: 26px 26px;
+      -webkit-mask-image: radial-gradient(ellipse 68% 78% at 50% 24%, #000 30%, transparent 100%);
+      mask-image: radial-gradient(ellipse 68% 78% at 50% 24%, #000 30%, transparent 100%);
+    }
+    .hero-inner { position: relative; z-index: 1; }
     .verify-shell {
-      max-width: 720px;
+      max-width: 740px;
       margin: 0 auto;
       text-align: center;
     }
     .verify-shell h1 {
       font-family: "Plus Jakarta Sans", sans-serif;
-      font-size: clamp(1.9rem, 4vw, 2.65rem);
+      font-size: clamp(2.15rem, 5vw, 3.35rem);
       font-weight: 800;
-      letter-spacing: -0.03em;
-      line-height: 1.12;
+      letter-spacing: -0.035em;
+      line-height: 1.08;
       color: var(--ink);
-      margin: 0 0 22px;
+      margin: 0 0 12px;
+      text-wrap: balance;
+    }
+    .title-accent {
+      background: linear-gradient(96deg, #0b2d8a 0%, #6d28f5 52%, #0fb89c 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+    .hero-sub {
+      margin: 0 auto 28px;
+      max-width: 520px;
+      font-size: 15.5px;
+      color: var(--muted);
+      font-weight: 500;
     }
     .lookup-card {
       background: var(--surface);
-      border: 1px solid var(--line);
-      border-radius: 16px;
+      border: 1px solid rgba(11, 45, 138, 0.12);
+      border-radius: 18px;
       padding: 8px;
-      box-shadow: 0 18px 40px -28px rgba(15, 23, 42, 0.25);
+      box-shadow:
+        0 24px 54px -26px rgba(11, 45, 138, 0.28),
+        0 4px 14px -6px rgba(15, 184, 156, 0.16);
+      transition: box-shadow 180ms ease, border-color 180ms ease;
+    }
+    .lookup-card:focus-within {
+      border-color: rgba(109, 40, 245, 0.42);
+      box-shadow:
+        0 28px 60px -26px rgba(109, 40, 245, 0.28),
+        0 0 0 4px rgba(15, 184, 156, 0.14);
     }
     .lookup-form {
       display: flex;
@@ -167,26 +223,38 @@ function buildPublicNetlifyHtml(params: {
       gap: 8px;
       align-items: center;
     }
-    .lookup-form input {
+    .input-wrap {
       flex: 1;
       min-width: 220px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding-left: 14px;
+    }
+    .input-icon {
+      color: var(--mgt-blue);
+      opacity: 0.65;
+      flex-shrink: 0;
+    }
+    .lookup-form input {
+      width: 100%;
       border: 0;
       background: transparent;
       border-radius: 10px;
-      padding: 13px 16px;
+      padding: 13px 6px 13px 0;
       font-family: "JetBrains Mono", monospace;
       font-size: 14px;
-      color: var(--ink);
+      color: var(--ink-body);
       outline: none;
     }
     .lookup-form input::placeholder {
       font-family: "DM Sans", sans-serif;
-      color: #94a3b8;
+      color: #8c9bb3;
     }
     .btn {
       border: 0;
-      border-radius: 10px;
-      padding: 12px 20px;
+      border-radius: 12px;
+      padding: 12.5px 22px;
       font-family: inherit;
       font-weight: 600;
       font-size: 13.5px;
@@ -196,61 +264,139 @@ function buildPublicNetlifyHtml(params: {
       justify-content: center;
       gap: 8px;
       text-decoration: none;
-      background: var(--navy);
+      background: linear-gradient(105deg, #0b2d8a 0%, #2a34b8 54%, #6d28f5 100%);
       color: #fff;
       white-space: nowrap;
-      transition: background 150ms ease, transform 120ms ease;
+      box-shadow: 0 10px 22px -12px rgba(11, 45, 138, 0.6);
+      transition: transform 140ms ease, filter 160ms ease, box-shadow 160ms ease;
     }
-    .btn:hover { background: var(--navy-hover); }
+    .btn:hover {
+      filter: brightness(1.06);
+      box-shadow: 0 14px 26px -12px rgba(109, 40, 245, 0.52);
+    }
     .btn:active { transform: translateY(1px); }
     .btn.secondary {
       background: var(--surface);
       color: var(--ink);
       border: 1px solid var(--line);
+      box-shadow: none;
     }
-    .btn.secondary:hover { background: #f8fafc; }
+    .btn.secondary:hover {
+      background: #f8faff;
+      border-color: rgba(11, 45, 138, 0.28);
+      filter: none;
+      box-shadow: none;
+    }
     .btn.linkedin {
       background: var(--li);
       color: #fff;
+      box-shadow: 0 10px 20px -12px rgba(10, 102, 194, 0.65);
     }
-    .btn.linkedin:hover { background: var(--li-hover); }
-    .btn.sm { padding: 9px 14px; font-size: 13px; border-radius: 9px; }
+    .btn.linkedin:hover { background: var(--li-hover); filter: none; }
+    .btn.sm { padding: 9px 14px; font-size: 13px; border-radius: 10px; }
 
     .trust-row {
       display: inline-flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: center;
-      gap: 8px;
-      margin-top: 16px;
+      gap: 8px 12px;
+      margin-top: 18px;
       font-size: 12.5px;
       color: var(--muted);
+      font-weight: 500;
     }
-    .trust-row svg { color: var(--ok); flex-shrink: 0; }
+    .trust-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .trust-item svg { color: var(--mgt-teal-dark); flex-shrink: 0; }
     .trust-dot { color: #cbd5e1; }
 
     .scanner-box {
-      margin: 14px auto 0;
-      background: #0f172a;
-      border-radius: 12px;
-      padding: 10px;
+      margin: 16px auto 0;
+      background: #071b52;
+      border-radius: 14px;
+      padding: 12px;
       display: none;
       max-width: 400px;
+      box-shadow: 0 22px 46px -22px rgba(7, 27, 82, 0.5);
     }
-    .scanner-box video { width: 100%; border-radius: 8px; display: block; }
-    .scanner-box p { color: #cbd5e1; font-size: 12px; margin: 8px 0 2px; }
+    .scanner-box video { width: 100%; border-radius: 9px; display: block; }
+    .scanner-box p { color: #dbeafe; font-size: 12.5px; margin: 9px 0 2px; }
+
+    /* Compact colorful 3-tile highlights strip */
+    .highlights {
+      margin-top: 48px;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .highlight-card {
+      background: rgba(255, 255, 255, 0.92);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      padding: 20px;
+      display: flex;
+      align-items: flex-start;
+      gap: 14px;
+      box-shadow: 0 14px 32px -28px rgba(11, 45, 138, 0.3);
+      transition: transform 160ms ease, border-color 160ms ease;
+    }
+    .highlight-card:hover {
+      transform: translateY(-2px);
+      border-color: rgba(11, 45, 138, 0.22);
+    }
+    .hl-icon {
+      width: 42px;
+      height: 42px;
+      border-radius: 12px;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+    .hl-icon.teal { background: rgba(15, 184, 156, 0.14); color: #0d9488; }
+    .hl-icon.violet { background: rgba(109, 40, 245, 0.12); color: #6d28f5; }
+    .hl-icon.rose { background: rgba(232, 72, 156, 0.13); color: #db2777; }
+    .highlight-card h3 {
+      margin: 0 0 3px;
+      font-family: "Plus Jakarta Sans", sans-serif;
+      font-size: 14.5px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+    .highlight-card p {
+      margin: 0;
+      font-size: 12.5px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
 
     /* Verification result card */
     .result-wrap {
-      margin-top: 32px;
+      margin-top: 30px;
       text-align: left;
+    }
+    @keyframes panelRise {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
     }
     .result-panel {
       background: var(--surface);
-      border: 1px solid var(--line);
-      border-radius: 18px;
-      padding: 24px;
-      box-shadow: 0 24px 60px -36px rgba(15, 23, 42, 0.22);
+      border: 1px solid rgba(11, 45, 138, 0.11);
+      border-radius: 20px;
+      overflow: hidden;
+      padding: 0 26px 26px;
+      box-shadow: 0 28px 66px -34px rgba(11, 45, 138, 0.3);
+      animation: panelRise 260ms ease both;
+    }
+    .result-panel::before {
+      content: "";
+      display: block;
+      height: 4px;
+      margin: 0 -26px 22px;
+      background: linear-gradient(90deg, #0fb89c 0%, #0b2d8a 34%, #6d28f5 68%, #e8489c 100%);
     }
     .status-banner {
       display: flex;
@@ -259,59 +405,81 @@ function buildPublicNetlifyHtml(params: {
       justify-content: space-between;
       gap: 14px;
       padding: 16px 18px;
-      border-radius: 12px;
+      border-radius: 14px;
       border: 1px solid var(--line);
     }
-    .status-banner.ok { background: var(--ok-bg); border-color: var(--ok-line); }
+    .status-banner.ok {
+      background: linear-gradient(100deg, #ecfdf5 0%, #f0fdfa 100%);
+      border-color: var(--ok-line);
+    }
     .status-banner.bad { background: var(--bad-bg); border-color: var(--bad-line); }
     .status-left { display: flex; align-items: flex-start; gap: 12px; }
     .status-icon {
-      width: 34px;
-      height: 34px;
+      width: 36px;
+      height: 36px;
       border-radius: 50%;
       display: grid;
       place-items: center;
       flex-shrink: 0;
       margin-top: 1px;
     }
-    .status-banner.ok .status-icon { background: #dcfce7; color: var(--ok); }
-    .status-banner.bad .status-icon { background: #fee2e2; color: var(--bad); }
+    .status-banner.ok .status-icon { background: #ccfbf1; color: var(--ok-deep); }
+    .status-banner.bad .status-icon { background: #ffe4e6; color: var(--bad); }
     .status-banner h2 {
       margin: 0;
       font-family: "Plus Jakarta Sans", sans-serif;
-      font-size: 17px;
-      font-weight: 700;
+      font-size: 17.5px;
+      font-weight: 800;
       color: var(--ink);
     }
-    .status-banner.ok h2 { color: #14532d; }
-    .status-banner.bad h2 { color: #7f1d1d; }
+    .status-banner.ok h2 { color: var(--ok-deep); }
+    .status-banner.bad h2 { color: #881337; }
     .status-banner p { margin: 2px 0 0; font-size: 13.5px; color: var(--ink-2); }
 
     .facts {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
-      gap: 16px;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 12px;
       margin: 20px 0 0;
-      padding: 18px 2px 0;
-      border-top: 1px solid var(--line);
+      padding: 0;
     }
-    .fact dt { font-size: 11.5px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 3px; }
-    .fact dd { margin: 0; font-weight: 600; font-size: 14px; color: var(--ink); font-variant-numeric: tabular-nums; word-break: break-word; }
+    .fact {
+      background: #f8faff;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 12px 14px;
+    }
+    .fact dt {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin-bottom: 3px;
+    }
+    .fact dd {
+      margin: 0;
+      font-weight: 700;
+      font-size: 14px;
+      color: var(--ink);
+      font-variant-numeric: tabular-nums;
+      word-break: break-word;
+    }
 
     .canvas-stage {
       margin-top: 20px;
-      background: #f1f5f9;
+      background: linear-gradient(145deg, #f1f5fb 0%, #f5f3ff 100%);
       border: 1px solid var(--line);
-      border-radius: 12px;
-      padding: 14px;
+      border-radius: 14px;
+      padding: 16px;
     }
     canvas {
       display: block;
       width: 100%;
       height: auto;
-      border-radius: 6px;
+      border-radius: 8px;
       background: #fff;
-      box-shadow: 0 12px 30px -18px rgba(15, 23, 42, 0.25);
+      box-shadow: 0 16px 38px -20px rgba(7, 27, 82, 0.35);
     }
 
     .action-bar {
@@ -320,46 +488,85 @@ function buildPublicNetlifyHtml(params: {
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      margin-top: 18px;
-      padding-top: 16px;
+      margin-top: 20px;
+      padding-top: 18px;
       border-top: 1px solid var(--line);
     }
     .action-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
-    .timestamp { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .timestamp { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; font-weight: 500; }
 
     /* Loading state */
     .loading-card {
-      margin-top: 32px;
-      padding: 28px;
+      margin-top: 30px;
+      padding: 30px 24px;
       background: var(--surface);
-      border: 1px solid var(--line);
-      border-radius: 16px;
+      border: 1px solid rgba(11, 45, 138, 0.12);
+      border-radius: 18px;
       text-align: center;
-      font-size: 14px;
-      color: var(--muted);
+      font-size: 14.5px;
+      font-weight: 600;
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      box-shadow: 0 20px 44px -30px rgba(11, 45, 138, 0.28);
     }
+    .spinner {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      border: 2.5px solid rgba(11, 45, 138, 0.16);
+      border-top-color: #0fb89c;
+      border-right-color: #6d28f5;
+      animation: spin 0.7s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
 
-    /* Footer */
+    /* Deep royal-navy brand footer */
     .footer {
-      border-top: 1px solid var(--line);
-      background: rgba(255, 255, 255, 0.72);
-      padding: 20px 0;
+      position: relative;
+      background: linear-gradient(135deg, #071b52 0%, #0b2d8a 58%, #22237c 100%);
+      color: #dbeafe;
+      padding: 28px 0;
       font-size: 12.5px;
-      color: var(--muted);
     }
     .footer-inner {
       display: flex;
       flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
-      gap: 10px 18px;
+      gap: 16px 24px;
+    }
+    .footer-brand {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .footer-logo-box {
+      background: #ffffff;
+      border-radius: 10px;
+      padding: 6px 12px;
+      display: inline-flex;
+      align-items: center;
+      box-shadow: 0 8px 20px -12px rgba(0, 0, 0, 0.45);
+    }
+    .footer-logo-box img {
+      height: 28px;
+      width: auto;
+      display: block;
+      object-fit: contain;
+    }
+    .footer-meta {
+      color: rgba(219, 234, 254, 0.85);
     }
     .footer a {
-      color: var(--ink-2);
+      color: #5eead4;
       text-decoration: none;
-      font-weight: 500;
+      font-weight: 600;
     }
-    .footer a:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+    .footer a:hover { color: #ffffff; text-decoration: underline; text-underline-offset: 3px; }
 
     /* Compact verified share prompt toast */
     .share-toast {
@@ -368,17 +575,25 @@ function buildPublicNetlifyHtml(params: {
       bottom: 20px;
       z-index: 40;
       background: var(--surface);
-      border: 1px solid var(--line);
-      border-radius: 14px;
-      padding: 14px 16px;
-      max-width: 330px;
-      box-shadow: 0 22px 48px -18px rgba(15, 23, 42, 0.28);
+      border: 1px solid rgba(11, 45, 138, 0.14);
+      border-radius: 16px;
+      padding: 15px 16px;
+      max-width: 340px;
+      box-shadow: 0 24px 52px -18px rgba(7, 27, 82, 0.34);
       display: none;
       gap: 12px;
       align-items: flex-start;
+      overflow: hidden;
+    }
+    .share-toast::before {
+      content: "";
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 3px;
+      background: linear-gradient(90deg, #0fb89c 0%, #0b2d8a 50%, #6d28f5 100%);
     }
     .share-toast.show { display: flex; }
-    .share-toast h4 { margin: 0 0 2px; font-family: "Plus Jakarta Sans", sans-serif; font-size: 14px; color: var(--ink); }
+    .share-toast h4 { margin: 0 0 2px; font-family: "Plus Jakarta Sans", sans-serif; font-size: 14px; font-weight: 700; color: var(--ink); }
     .share-toast p { margin: 0 0 10px; font-size: 12.5px; color: var(--muted); }
     .toast-close {
       background: transparent;
@@ -397,8 +612,8 @@ function buildPublicNetlifyHtml(params: {
       position: fixed;
       inset: 0;
       z-index: 60;
-      background: rgba(15, 23, 42, 0.52);
-      backdrop-filter: blur(4px);
+      background: rgba(7, 27, 82, 0.56);
+      backdrop-filter: blur(5px);
       display: none;
       align-items: center;
       justify-content: center;
@@ -409,11 +624,19 @@ function buildPublicNetlifyHtml(params: {
       width: 100%;
       max-width: 520px;
       background: var(--surface);
-      border: 1px solid var(--line);
-      border-radius: 18px;
-      padding: 24px;
-      box-shadow: 0 28px 70px -24px rgba(15, 23, 42, 0.4);
+      border: 1px solid rgba(11, 45, 138, 0.14);
+      border-radius: 20px;
+      overflow: hidden;
+      padding: 0 24px 24px;
+      box-shadow: 0 32px 76px -22px rgba(7, 27, 82, 0.5);
       position: relative;
+    }
+    .modal::before {
+      content: "";
+      display: block;
+      height: 4px;
+      margin: 0 -24px 20px;
+      background: linear-gradient(90deg, #0fb89c 0%, #0b2d8a 34%, #6d28f5 68%, #e8489c 100%);
     }
     .modal-head {
       display: flex;
@@ -422,11 +645,11 @@ function buildPublicNetlifyHtml(params: {
       gap: 12px;
       margin-bottom: 16px;
     }
-    .modal-title-wrap { display: flex; align-items: center; gap: 10px; }
+    .modal-title-wrap { display: flex; align-items: center; gap: 11px; }
     .li-badge {
-      width: 38px;
-      height: 38px;
-      border-radius: 10px;
+      width: 40px;
+      height: 40px;
+      border-radius: 12px;
       background: var(--li);
       color: #fff;
       display: grid;
@@ -437,16 +660,16 @@ function buildPublicNetlifyHtml(params: {
       margin: 0;
       font-family: "Plus Jakarta Sans", sans-serif;
       font-size: 18px;
-      font-weight: 700;
+      font-weight: 800;
       color: var(--ink);
     }
     .modal-sub { margin: 2px 0 0; font-size: 12.5px; color: var(--muted); }
     .modal-close {
       background: #f1f5f9;
       border: 0;
-      width: 30px;
-      height: 30px;
-      border-radius: 8px;
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
       cursor: pointer;
       color: var(--ink-2);
       font-size: 18px;
@@ -456,7 +679,7 @@ function buildPublicNetlifyHtml(params: {
     .post-label {
       display: block;
       font-size: 12px;
-      font-weight: 600;
+      font-weight: 700;
       color: var(--ink-2);
       margin-bottom: 6px;
     }
@@ -465,16 +688,16 @@ function buildPublicNetlifyHtml(params: {
       min-height: 146px;
       resize: vertical;
       border: 1px solid var(--line);
-      border-radius: 10px;
+      border-radius: 12px;
       padding: 12px;
       font-family: "DM Sans", sans-serif;
       font-size: 13.5px;
       line-height: 1.5;
-      color: var(--ink);
-      background: #f8fafc;
+      color: var(--ink-body);
+      background: #f8faff;
       outline: none;
     }
-    .post-box:focus { border-color: var(--li); background: #fff; }
+    .post-box:focus { border-color: var(--li); background: #fff; box-shadow: 0 0 0 3px rgba(10, 102, 194, 0.12); }
     .modal-actions {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -487,19 +710,27 @@ function buildPublicNetlifyHtml(params: {
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      margin-top: 12px;
+      margin-top: 14px;
       padding-top: 12px;
       border-top: 1px solid var(--line);
       font-size: 12px;
       color: var(--muted);
     }
 
+    @media (max-width: 820px) {
+      .highlights { grid-template-columns: 1fr; gap: 12px; margin-top: 32px; }
+    }
     @media (max-width: 640px) {
       .contact-link { display: none; }
-      main { padding: 34px 0 36px; }
-      .result-panel { padding: 16px; }
+      .brand-logo img { height: 34px; }
+      main { padding: 36px 0 42px; }
+      .hero-sub { font-size: 14.5px; margin-bottom: 22px; }
+      .result-panel { padding: 0 16px 18px; }
+      .result-panel::before { margin: 0 -16px 16px; }
       .modal-actions { grid-template-columns: 1fr; }
       .share-toast { left: 16px; right: 16px; max-width: none; }
+      .footer-inner { justify-content: center; text-align: center; }
+      .footer-brand { justify-content: center; }
     }
     @media print {
       body * { visibility: hidden !important; }
@@ -509,14 +740,15 @@ function buildPublicNetlifyHtml(params: {
   </style>
 </head>
 <body>
+  <div class="spectrum-bar" aria-hidden="true"></div>
   <header class="topbar">
     <div class="container topbar-inner">
       <a href="#verify" class="brand-logo" aria-label="${org}">
-        <img src="${logoSrc}" alt="${org}" />
+        <img src="${logoSrc}" alt="${org}" referrerpolicy="no-referrer" />
       </a>
       <div class="topbar-right">
         <span class="safety-tag">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
           Tamper-proof registry
         </span>
         <a href="mailto:${contactEmail}" class="contact-link">${contactEmail}</a>
@@ -525,21 +757,30 @@ function buildPublicNetlifyHtml(params: {
   </header>
 
   <main id="verify">
-    <div class="container">
+    <div class="hero-backdrop" aria-hidden="true"></div>
+    <div class="container hero-inner">
       <section class="verify-shell">
-        <h1>Verify Certificate</h1>
+        <h1>Verify a <span class="title-accent">Certificate</span></h1>
+        <p class="hero-sub">Instant authenticity check for ${org} credentials issued to learners and graduates.</p>
         <div class="lookup-card">
           <form class="lookup-form" id="lookup-form">
-            <input id="q" type="text" placeholder="Enter Certificate ID or scan QR" autocomplete="off" />
+            <div class="input-wrap">
+              <svg class="input-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              <input id="q" type="text" placeholder="Enter Certificate ID or scan QR" autocomplete="off" />
+            </div>
             <button class="btn" type="submit">Verify</button>
             <button class="btn secondary" type="button" id="scan-btn" style="display:none;">Scan QR</button>
           </form>
         </div>
         <div class="trust-row">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-          <span>Cryptographically signed &amp; tamper-protected</span>
+          <span class="trust-item">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            Ed25519 signed
+          </span>
           <span class="trust-dot">·</span>
-          <span>Live revocation check</span>
+          <span class="trust-item">Live revocation check</span>
+          <span class="trust-dot">·</span>
+          <span class="trust-item">Instant PDF &amp; LinkedIn share</span>
         </div>
         <div class="scanner-box" id="scanner-box">
           <video id="scanner-video" autoplay playsinline></video>
@@ -548,12 +789,47 @@ function buildPublicNetlifyHtml(params: {
       </section>
 
       <div id="result" class="result-wrap"></div>
+
+      <section class="highlights" id="highlights-strip" aria-label="Portal highlights">
+        <div class="highlight-card">
+          <div class="hl-icon teal" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+          </div>
+          <div>
+            <h3>Cryptographic Proof</h3>
+            <p>Digital signatures verify authentic records and flag any altered details.</p>
+          </div>
+        </div>
+        <div class="highlight-card">
+          <div class="hl-icon violet" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+          </div>
+          <div>
+            <h3>One-Tap LinkedIn Share</h3>
+            <p>Launch a pre-filled post or add your verified credential straight to your profile.</p>
+          </div>
+        </div>
+        <div class="highlight-card">
+          <div class="hl-icon rose" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          </div>
+          <div>
+            <h3>Official Downloads</h3>
+            <p>Save print-ready PDF and high-resolution PNG copies directly from this page.</p>
+          </div>
+        </div>
+      </section>
     </div>
   </main>
 
   <footer class="footer">
     <div class="container footer-inner">
-      <span>Protected by Ed25519 digital signatures · <span id="checked-at">Verified Registry</span></span>
+      <div class="footer-brand">
+        <span class="footer-logo-box">
+          <img src="${logoSrc}" alt="${org}" referrerpolicy="no-referrer" />
+        </span>
+        <span class="footer-meta">Protected by Ed25519 digital signatures · <span id="checked-at">Verified Registry</span></span>
+      </div>
       <span>Support: <a href="mailto:${contactEmail}">${contactEmail}</a></span>
     </div>
   </footer>
@@ -965,6 +1241,8 @@ function buildPublicNetlifyHtml(params: {
 
       async function showResult(ok, title, desc, metaRows, tpl, certRow, qrUrl, cid, liveLabel) {
         hideShareToast();
+        var hlStrip = $('#highlights-strip');
+        if (hlStrip) hlStrip.style.display = 'none';
         var box = $('#result'); box.innerHTML = '';
         var panel = document.createElement('div'); panel.className = 'result-panel';
         var st = document.createElement('div'); st.className = 'status-banner ' + (ok ? 'ok' : 'bad');
@@ -1057,7 +1335,9 @@ function buildPublicNetlifyHtml(params: {
       async function runVerify(rawInput) {
         var inp = String(rawInput || '').trim(); if (!inp) return;
         var mySeq = ++currentVerifySeq;
-        $('#result').innerHTML = '<div class="loading-card">Verifying credential...</div>';
+        var hlStrip = $('#highlights-strip');
+        if (hlStrip) hlStrip.style.display = 'none';
+        $('#result').innerHTML = '<div class="loading-card"><span class="spinner" aria-hidden="true"></span>Verifying credential...</div>';
         hideShareToast();
         var tokenMatch = inp.match(/#p=([A-Za-z0-9\\-_]+\\.[A-Za-z0-9\\-_]+)/) || inp.match(/([A-Za-z0-9\\-_]{16,}\\.[A-Za-z0-9\\-_]{40,})/);
         var templatesPromise = loadTemplates();

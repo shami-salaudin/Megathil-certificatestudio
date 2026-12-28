@@ -5,12 +5,21 @@
     --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
     --font-body: "DM Sans", system-ui, -apple-system, sans-serif;
     --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    --mgt-blue: #0b2d8a;
+    --mgt-blue-deep: #071d5c;
+    --mgt-teal: #0fb89c;
+    --mgt-violet: #6d28f5;
+    --mgt-rose: #e8489c;
+    --mgt-amber: #f59e0b;
   }
 
   body {
     font-family: var(--font-body);
     color: #0f172a;
-    background-color: #f8fafc;
+    background-color: #f6f8fc;
+    background-image:
+      radial-gradient(900px 380px at 0% -40px, rgba(15, 184, 156, 0.08), transparent 65%),
+      radial-gradient(860px 360px at 100% -40px, rgba(109, 40, 245, 0.07), transparent 65%);
   }
 
   h1, h2, h3, h4, .font-display {
@@ -20,6 +29,18 @@
   code, pre, .font-mono {
     font-family: var(--font-mono);
   }
+}
+
+.mgt-spectrum-bar {
+  background: linear-gradient(90deg, #0fb89c 0%, #0b2d8a 38%, #6d28f5 72%, #e8489c 100%);
+}
+
+.mgt-brand-btn {
+  background: linear-gradient(135deg, #0b2d8a 0%, #2a34b8 55%, #6d28f5 100%);
+}
+
+.mgt-brand-btn:hover {
+  background: linear-gradient(135deg, #092570 0%, #222b9c 55%, #5b21d6 100%);
 }
 
 .tabular-nums {
