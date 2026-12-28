@@ -22,6 +22,11 @@ function buildPublicNetlifyHtml(params: {
   sheetApiUrl: string;
   publicKeyB64: string;
   pqPublicKeyB64?: string;
+  retiredPublicKeys?: {
+    keyId: string;
+    publicKeyB64: string;
+    pqPublicKeyB64?: string;
+  }[];
   logoDataUrl?: string;
 }): string {
   const org = escapeHtml(params.orgName || 'Megathil');
@@ -37,6 +42,10 @@ function buildPublicNetlifyHtml(params: {
     _pk: params.publicKeyB64,
     _pqPk: params.pqPublicKeyB64 || '',
     _pqAlg: 'ML-DSA-65',
+    _retiredKeys: (params.retiredPublicKeys || []).map((k) => ({
+      pk: k.publicKeyB64,
+      pqPk: k.pqPublicKeyB64 || '',
+    })),
   });
 
   return `<!doctype html>
@@ -1392,26 +1401,48 @@ function buildPublicNetlifyHtml(params: {
         } catch (e) {}
         return null;
       }
+      function getVerifyKeyCandidates() {
+        var list = [];
+        if (CFG._pk) list.push({ pk: CFG._pk, pqPk: CFG._pqPk || '' });
+        if (Array.isArray(CFG._retiredKeys)) {
+          for (var i = 0; i < CFG._retiredKeys.length; i++) {
+            if (CFG._retiredKeys[i] && CFG._retiredKeys[i].pk) {
+              list.push({ pk: CFG._retiredKeys[i].pk, pqPk: CFG._retiredKeys[i].pqPk || '' });
+            }
+          }
+        }
+        return list;
+      }
       function verifyRecordSig(rec) {
         if (!rec || !rec.token || !window.nacl || !CFG._pk) return true;
         try {
           var tp = rec.token.split('.');
           var pBytes = b64uToBytes(tp[0]);
           var sBytes = b64uToBytes(tp[1]);
-          var edOk = sBytes.length === 64 && window.nacl.sign.detached.verify(pBytes, sBytes, b64uToBytes(CFG._pk));
-          if (!edOk) return false;
-          if (rec.pqSig && CFG._pqPk) {
-            if (!window.mgtPq || typeof window.mgtPq.verify65 !== 'function') return false;
-            var pqSigBytes = b64uToBytes(rec.pqSig);
-            var pqPubBytes = b64uToBytes(CFG._pqPk);
-            if (pqSigBytes.length !== 3309 || pqPubBytes.length !== 1952) return false;
-            var pqOk = window.mgtPq.verify65(pqSigBytes, pBytes, pqPubBytes);
-            if (!pqOk) return false;
-            rec._verifiedAlg = 'Ed25519 + ML-DSA-65';
-          } else {
-            rec._verifiedAlg = 'Ed25519';
+          if (sBytes.length !== 64) return false;
+          var cands = getVerifyKeyCandidates();
+          var hasPq = Boolean(rec.pqSig);
+          var pqSigBytes = hasPq ? b64uToBytes(rec.pqSig) : null;
+          if (hasPq && (!window.mgtPq || typeof window.mgtPq.verify65 !== 'function' || pqSigBytes.length !== 3309)) {
+            return false;
           }
-          return true;
+          for (var ci = 0; ci < cands.length; ci++) {
+            var c = cands[ci];
+            var edOk = false;
+            try { edOk = window.nacl.sign.detached.verify(pBytes, sBytes, b64uToBytes(c.pk)); } catch (eEd) { edOk = false; }
+            if (!edOk) continue;
+            if (hasPq) {
+              if (!c.pqPk) continue;
+              var pqPubBytes = b64uToBytes(c.pqPk);
+              if (pqPubBytes.length !== 1952) continue;
+              if (!window.mgtPq.verify65(pqSigBytes, pBytes, pqPubBytes)) continue;
+              rec._verifiedAlg = 'Ed25519 + ML-DSA-65';
+              return true;
+            }
+            rec._verifiedAlg = 'Ed25519';
+            return true;
+          }
+          return false;
         } catch (e) {
           return false;
         }
@@ -1844,8 +1875,19 @@ function buildPublicNetlifyHtml(params: {
         if (tokenMatch) {
           var parts = tokenMatch[1].split('.');
           try {
-            var payloadBytes = b64uToBytes(parts[0]), sigBytes = b64uToBytes(parts[1]), pubBytes = b64uToBytes(CFG._pk);
-            var validSig = window.nacl && window.nacl.sign.detached.verify(payloadBytes, sigBytes, pubBytes);
+            var payloadBytes = b64uToBytes(parts[0]), sigBytes = b64uToBytes(parts[1]);
+            var validSig = false;
+            var tokCands = getVerifyKeyCandidates();
+            if (window.nacl && sigBytes.length === 64) {
+              for (var ti = 0; ti < tokCands.length; ti++) {
+                try {
+                  if (window.nacl.sign.detached.verify(payloadBytes, sigBytes, b64uToBytes(tokCands[ti].pk))) {
+                    validSig = true;
+                    break;
+                  }
+                } catch (eTok) {}
+              }
+            }
             var payload = JSON.parse(new TextDecoder().decode(payloadBytes));
             if (!validSig) {
               showResult(false, 'Certificate signature invalid', 'This credential payload was altered or does not match an authentic signature.', [['Certificate ID', payload.id || 'Unknown']], null, null, '', '');
@@ -2002,10 +2044,15 @@ export async function buildNetlifyZipBlob(params: {
   };
   publicKeyB64: string;
   pqPublicKeyB64?: string;
+  retiredPublicKeys?: {
+    keyId: string;
+    publicKeyB64: string;
+    pqPublicKeyB64?: string;
+  }[];
   templates: CertTemplate[];
   records: SignedCertificate[];
 }): Promise<Blob> {
-  const { site, publicKeyB64, pqPublicKeyB64, templates, records } = params;
+  const { site, publicKeyB64, pqPublicKeyB64, retiredPublicKeys, templates, records } = params;
   const zip = new JSZip();
 
   let logoDataUrl = '';
@@ -2035,6 +2082,7 @@ export async function buildNetlifyZipBlob(params: {
       ...site,
       publicKeyB64,
       pqPublicKeyB64,
+      retiredPublicKeys,
       logoDataUrl,
     })
   );

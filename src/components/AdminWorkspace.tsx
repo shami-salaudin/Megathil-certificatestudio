@@ -1,17 +1,25 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Archive,
   Check,
+  ChevronDown,
+  ChevronUp,
   CloudUpload,
   Code2,
   Copy,
   Download,
+  History,
   KeyRound,
+  Lock,
   PlugZap,
   RefreshCw,
+  ShieldAlert,
   Trash2,
+  Upload,
   UserCheck,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import { GoogleSheetEditor } from './GoogleSheetEditor';
 import type {
@@ -20,6 +28,8 @@ import type {
   BatchSummary,
   CertTemplate,
   LmsApiKeyInfo,
+  RestoreDiffPreview,
+  VaultSnapshotMeta,
 } from '../types/cert';
 
 interface AdminWorkspaceProps {
@@ -72,23 +82,52 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [copiedGs, setCopiedGs] = useState(false);
   const [confirmDeleteBatchId, setConfirmDeleteBatchId] = useState<string | null>(null);
 
+  // Key Vault Failsafe: Archived keys, snapshots, encrypted backup/restore, locked rotate
+  const [snapshots, setSnapshots] = useState<VaultSnapshotMeta[]>([]);
+  const [snapshotsLoading, setSnapshotsLoading] = useState(false);
+  const [showRetiredKeys, setShowRetiredKeys] = useState(false);
+  const [rotateModalOpen, setRotateModalOpen] = useState(false);
+  const [rotateConfirmText, setRotateConfirmText] = useState('');
+  const [rotateError, setRotateError] = useState<string | null>(null);
+  const [backupModalOpen, setBackupModalOpen] = useState(false);
+  const [backupPass, setBackupPass] = useState('');
+  const [backupPassConfirm, setBackupPassConfirm] = useState('');
+  const [backupError, setBackupError] = useState<string | null>(null);
+  const [restoreModalOpen, setRestoreModalOpen] = useState(false);
+  const [restoreSource, setRestoreSource] = useState<'file' | 'snapshot'>('file');
+  const [restoreSnapshotId, setRestoreSnapshotId] = useState<string | null>(null);
+  const [restoreEnvelope, setRestoreEnvelope] = useState<unknown>(null);
+  const [restoreFileName, setRestoreFileName] = useState('');
+  const [restorePass, setRestorePass] = useState('');
+  const [restorePreview, setRestorePreview] = useState<RestoreDiffPreview | null>(null);
+  const [restoreMode, setRestoreMode] = useState<'merge' | 'replace'>('merge');
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+  const [modalBusy, setModalBusy] = useState(false);
+
   const loadAdminData = async () => {
     const headers = { Authorization: `Bearer ${authToken}` };
-    const [cfgRes, mgrRes, keyRes, gsRes] = await Promise.all([
-      fetch('/api/admin/config', { headers }),
-      fetch('/api/admin/managers', { headers }),
-      fetch('/api/admin/lms-keys', { headers }),
-      fetch('/api/admin/apps-script', { headers }),
-    ]);
-    if (cfgRes.ok) {
-      const c = (await cfgRes.json()) as AdminConfigView;
-      setConfig(c);
-      setBaseUrl(c.baseUrl);
-      setOrgName(c.orgName);
+    setSnapshotsLoading(true);
+    try {
+      const [cfgRes, mgrRes, keyRes, gsRes, snapRes] = await Promise.all([
+        fetch('/api/admin/config', { headers }),
+        fetch('/api/admin/managers', { headers }),
+        fetch('/api/admin/lms-keys', { headers }),
+        fetch('/api/admin/apps-script', { headers }),
+        fetch('/api/admin/snapshots', { headers }),
+      ]);
+      if (cfgRes.ok) {
+        const c = (await cfgRes.json()) as AdminConfigView;
+        setConfig(c);
+        setBaseUrl(c.baseUrl);
+        setOrgName(c.orgName);
+      }
+      if (mgrRes.ok) setManagers((await mgrRes.json()).users || []);
+      if (keyRes.ok) setLmsKeys((await keyRes.json()).keys || []);
+      if (gsRes.ok) setAppsScriptCode((await gsRes.json()).code || '');
+      if (snapRes.ok) setSnapshots((await snapRes.json()).snapshots || []);
+    } finally {
+      setSnapshotsLoading(false);
     }
-    if (mgrRes.ok) setManagers((await mgrRes.json()).users || []);
-    if (keyRes.ok) setLmsKeys((await keyRes.json()).keys || []);
-    if (gsRes.ok) setAppsScriptCode((await gsRes.json()).code || '');
   };
 
   useEffect(() => {
@@ -253,6 +292,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
         site: bundle.site,
         publicKeyB64: bundle.publicKeyB64,
         pqPublicKeyB64: bundle.pqPublicKeyB64,
+        retiredPublicKeys: bundle.retiredPublicKeys,
         templates,
         records: bundle.records,
       });
@@ -338,13 +378,256 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     await loadAdminData();
   };
 
-  const handleRotateKey = async () => {
-    await fetch('/api/admin/keys/rotate', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${authToken}` },
-    });
-    await loadAdminData();
-    setFeedback('Rotated hybrid Ed25519 + ML-DSA-65 keypairs on server. Re-deploy Netlify ZIP for new batches.');
+  const handleConfirmRotateKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (rotateConfirmText.trim() !== 'ROTATE') {
+      setRotateError('Type ROTATE exactly to unlock key rotation.');
+      return;
+    }
+    setModalBusy(true);
+    setRotateError(null);
+    try {
+      const res = await fetch('/api/admin/keys/rotate', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ confirm: 'ROTATE' }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not rotate hybrid keys.');
+      setRotateModalOpen(false);
+      setRotateConfirmText('');
+      await loadAdminData();
+      setFeedback(
+        `Rotated to new hybrid keypair (${data.keyId}). Previous public keys were archived permanently and a pre-rotation snapshot was saved. Re-deploy Netlify to publish the updated keyring.`
+      );
+    } catch (err) {
+      setRotateError(err instanceof Error ? err.message : 'Rotation failed.');
+    } finally {
+      setModalBusy(false);
+    }
+  };
+
+  const handleSaveManualSnapshot = async () => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/admin/snapshots', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not save snapshot.');
+      if (Array.isArray(data.snapshots)) setSnapshots(data.snapshots);
+      setFeedback(`Saved recovery snapshot (${data.snapshot?.recordCount ?? 0} certificates).`);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Snapshot failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExportEncryptedBackup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBackupError(null);
+    if (backupPass.length < 10) {
+      setBackupError('Use at least 10 characters for your backup passphrase.');
+      return;
+    }
+    if (backupPass !== backupPassConfirm) {
+      setBackupError('Passphrases do not match.');
+      return;
+    }
+    setModalBusy(true);
+    try {
+      const res = await fetch('/api/admin/vault/backup', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ passphrase: backupPass }),
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || 'Could not create encrypted backup.');
+      }
+      const blob = await res.blob();
+      const dateStr = new Date().toISOString().slice(0, 10);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `megathil-vault-backup-${dateStr}.mgtvault`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setBackupModalOpen(false);
+      setBackupPass('');
+      setBackupPassConfirm('');
+      setFeedback(`Downloaded encrypted backup (megathil-vault-backup-${dateStr}.mgtvault). Keep your passphrase safe.`);
+    } catch (err) {
+      setBackupError(err instanceof Error ? err.message : 'Backup export failed.');
+    } finally {
+      setModalBusy(false);
+    }
+  };
+
+  const openFileRestoreModal = () => {
+    setRestoreSource('file');
+    setRestoreSnapshotId(null);
+    setRestoreEnvelope(null);
+    setRestoreFileName('');
+    setRestorePass('');
+    setRestorePreview(null);
+    setRestoreMode('merge');
+    setRestoreError(null);
+    setRestoreModalOpen(true);
+  };
+
+  const handleRestoreFileSelected = async (file: File | null) => {
+    setRestoreError(null);
+    setRestorePreview(null);
+    if (!file) {
+      setRestoreEnvelope(null);
+      setRestoreFileName('');
+      return;
+    }
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (parsed?.format !== 'megathil-vault-backup') {
+        throw new Error('Select a valid .mgtvault encrypted backup file.');
+      }
+      setRestoreEnvelope(parsed);
+      setRestoreFileName(file.name);
+    } catch (err) {
+      setRestoreEnvelope(null);
+      setRestoreFileName('');
+      setRestoreError(err instanceof Error ? err.message : 'Could not read backup file.');
+    }
+  };
+
+  const handlePreviewBackupRestore = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!restoreEnvelope) {
+      setRestoreError('Choose a .mgtvault backup file first.');
+      return;
+    }
+    if (!restorePass) {
+      setRestoreError('Enter the passphrase used when creating this backup.');
+      return;
+    }
+    setModalBusy(true);
+    setRestoreError(null);
+    try {
+      const res = await fetch('/api/admin/vault/restore/preview', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ envelope: restoreEnvelope, passphrase: restorePass }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not decrypt backup.');
+      setRestorePreview(data as RestoreDiffPreview);
+      setRestoreMode('merge');
+    } catch (err) {
+      setRestoreError(err instanceof Error ? err.message : 'Could not decrypt backup.');
+    } finally {
+      setModalBusy(false);
+    }
+  };
+
+  const handleOpenSnapshotPreview = async (snap: VaultSnapshotMeta) => {
+    setRestoreSource('snapshot');
+    setRestoreSnapshotId(snap.id);
+    setRestoreEnvelope(null);
+    setRestoreFileName('');
+    setRestorePass('');
+    setRestorePreview(null);
+    setRestoreMode('merge');
+    setRestoreError(null);
+    setRestoreModalOpen(true);
+    setModalBusy(true);
+    try {
+      const res = await fetch(`/api/admin/snapshots/${encodeURIComponent(snap.id)}/preview`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not inspect snapshot.');
+      setRestorePreview(data as RestoreDiffPreview);
+    } catch (err) {
+      setRestoreError(err instanceof Error ? err.message : 'Could not inspect snapshot.');
+    } finally {
+      setModalBusy(false);
+    }
+  };
+
+  const handleApplyRestore = async () => {
+    setModalBusy(true);
+    setRestoreError(null);
+    try {
+      let res: Response;
+      if (restoreSource === 'snapshot' && restoreSnapshotId) {
+        res = await fetch(`/api/admin/snapshots/${encodeURIComponent(restoreSnapshotId)}/restore`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({ mode: restoreMode }),
+        });
+      } else {
+        res = await fetch('/api/admin/vault/restore', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({
+            envelope: restoreEnvelope,
+            passphrase: restorePass,
+            mode: restoreMode,
+          }),
+        });
+      }
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Restore failed.');
+      setRestoreModalOpen(false);
+      setRestorePreview(null);
+      setRestorePass('');
+      setRestoreEnvelope(null);
+      await loadAdminData();
+      await onRefreshAll();
+      setFeedback(
+        `${restoreMode === 'replace' ? 'Replaced' : 'Merged'} vault successfully (${data.recordCount} unique certificate(s), active key ${data.activeKeyId}). A safety snapshot was saved first—re-deploy Netlify to update the live portal.`
+      );
+    } catch (err) {
+      setRestoreError(err instanceof Error ? err.message : 'Restore failed.');
+    } finally {
+      setModalBusy(false);
+    }
+  };
+
+  const formatSnapshotReason = (reason: VaultSnapshotMeta['reason']) => {
+    switch (reason) {
+      case 'pre-rotate':
+        return 'Before Key Rotation';
+      case 'pre-pq-upgrade':
+        return 'Before PQ Upgrade';
+      case 'pre-restore':
+        return 'Before Backup Restore';
+      case 'pre-rollback':
+        return 'Before Snapshot Rollback';
+      case 'pre-publish':
+        return 'Before Sheet Overwrite';
+      case 'manual':
+      default:
+        return 'Manual Save';
+    }
   };
 
   const handleUpgradeLegacyPq = async (importFromSheet = false) => {
@@ -899,108 +1182,687 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       )}
 
       {section === 'keys' && config && (
-        <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4 max-w-2xl">
-          <div className="flex items-start justify-between gap-4">
-            <div className="flex items-center gap-2">
-              <KeyRound className="w-5 h-5 text-[#6d28f5]" />
-              <div>
-                <h2 className="text-base font-semibold text-[#071b52]">
-                  Hybrid Post-Quantum Key Vault (Ed25519 + ML-DSA-65)
-                </h2>
-                <p className="text-xs text-slate-600 mt-0.5">
-                  Every new certificate is dual-signed with classical Ed25519 and NIST FIPS 204 ML-DSA-65. Private keys remain strictly on the server.
-                </p>
-              </div>
-            </div>
-          </div>
-
-          <div className="p-4 bg-[#f8faff] border border-slate-200 rounded-xl space-y-2.5 text-xs">
-            <div className="flex justify-between gap-4">
-              <span className="text-slate-500">Algorithm Suite</span>
-              <span className="font-mono font-semibold text-[#0d9488]">
-                Ed25519 + {config.pqAlg || 'ML-DSA-65'} (FIPS 204)
-              </span>
-            </div>
-            <div className="flex justify-between gap-4">
-              <span className="text-slate-500">Active Key ID</span>
-              <span className="font-mono font-semibold text-slate-900">{config.keyId}</span>
-            </div>
-            <div className="flex justify-between gap-4">
-              <span className="text-slate-500">Created</span>
-              <span className="tabular-nums text-slate-700">{config.keyCreatedAt}</span>
-            </div>
-            <div className="pt-2 border-t border-slate-200">
-              <div className="text-slate-500 mb-1">Ed25519 Public Verification Key (32 bytes)</div>
-              <div className="font-mono text-[11px] break-all text-slate-900 select-all">
-                {config.publicKeyB64}
-              </div>
-            </div>
-            {config.pqPublicKeyB64 && (
-              <div className="pt-2 border-t border-slate-200">
-                <div className="text-slate-500 mb-1">
-                  ML-DSA-65 Post-Quantum Public Key (1,952 bytes)
+        <div className="space-y-6 max-w-4xl">
+          <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="flex items-start gap-2.5">
+                <KeyRound className="w-5 h-5 text-[#6d28f5] mt-0.5 shrink-0" />
+                <div>
+                  <h2 className="text-base font-semibold text-[#071b52]">
+                    Hybrid Post-Quantum Key Vault
+                  </h2>
+                  <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
+                    Every new certificate is dual-signed with classical Ed25519 and NIST FIPS 204 ML-DSA-65. Private keys remain strictly on the server.
+                  </p>
                 </div>
-                <div className="font-mono text-[10px] break-all text-slate-700 select-all max-h-24 overflow-y-auto bg-white p-2 rounded border border-slate-200">
-                  {config.pqPublicKeyB64}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setRotateConfirmText('');
+                  setRotateError(null);
+                  setRotateModalOpen(true);
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Lock className="w-3.5 h-3.5 text-slate-600" />
+                Rotate Hybrid Keypairs
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-x-6 gap-y-3 py-4 border-y border-slate-200 text-xs">
+              <div>
+                <div className="text-slate-500">Algorithm Suite</div>
+                <div className="font-mono font-semibold text-[#0d9488] mt-1">
+                  Ed25519 + {config.pqAlg || 'ML-DSA-65'}
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-500">Active Key ID</div>
+                <div className="font-mono font-semibold text-slate-900 mt-1 tabular-nums">
+                  {config.keyId}
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-500">Created</div>
+                <div className="font-mono text-slate-800 mt-1 tabular-nums">
+                  {config.keyCreatedAt}
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-4 text-xs">
+              <div>
+                <div className="text-slate-500 mb-1">Ed25519 Public Verification Key (32 bytes)</div>
+                <div className="font-mono text-[11px] break-all text-slate-900 select-all">
+                  {config.publicKeyB64}
+                </div>
+              </div>
+              {config.pqPublicKeyB64 && (
+                <div>
+                  <div className="text-slate-500 mb-1">
+                    ML-DSA-65 Post-Quantum Public Key (1,952 bytes)
+                  </div>
+                  <div className="font-mono text-[10px] break-all text-slate-700 select-all max-h-24 overflow-y-auto bg-slate-50 p-2.5 rounded-lg border border-slate-200">
+                    {config.pqPublicKeyB64}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {((typeof config.legacyRecordCount === 'number' && config.legacyRecordCount > 0) ||
+              config.sheetUrlConfigured) && (
+              <div className="pt-4 border-t border-slate-200 space-y-3 text-xs">
+                <p className="text-slate-700 leading-relaxed">
+                  {config.legacyRecordCount ? (
+                    <>
+                      <strong className="tabular-nums text-slate-900">{config.legacyRecordCount}</strong> certificate(s) inside the Studio vault predate ML-DSA-65.
+                    </>
+                  ) : (
+                    <>All certificates in the Studio vault are PQ-protected.</>
+                  )}{' '}
+                  {config.sheetUrlConfigured && (
+                    <>
+                      Your live Google Sheet certificates stay untouched (no Sheet edits, no printed QR changes)—click{' '}
+                      <strong>Import &amp; Upgrade Google Sheet to PQ</strong> to pull all 500+ Sheet certificates and dual-sign them for your Netlify verification site.
+                    </>
+                  )}
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  {typeof config.legacyRecordCount === 'number' && config.legacyRecordCount > 0 && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleUpgradeLegacyPq(false)}
+                      className="px-4 py-2 rounded-lg bg-white border border-slate-300 text-slate-800 font-semibold hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Upgrade Vault Only ({config.legacyRecordCount})
+                    </button>
+                  )}
+                  {config.sheetUrlConfigured && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleUpgradeLegacyPq(true)}
+                      className="px-4 py-2 rounded-lg bg-[#6d28f5] text-white font-semibold hover:bg-[#5b21b6] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {busy ? 'Upgrading...' : 'Import & Upgrade Google Sheet to PQ'}
+                    </button>
+                  )}
                 </div>
               </div>
             )}
-          </div>
 
-          {((typeof config.legacyRecordCount === 'number' && config.legacyRecordCount > 0) ||
-            config.sheetUrlConfigured) && (
-            <div className="p-4 bg-violet-50/70 border border-violet-200 rounded-xl space-y-3 text-xs">
-              <p className="text-violet-950 leading-relaxed">
-                {config.legacyRecordCount ? (
-                  <>
-                    <strong>{config.legacyRecordCount}</strong> certificate(s) inside the Studio vault predate ML-DSA-65.
-                  </>
+            <div className="pt-4 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => setShowRetiredKeys((v) => !v)}
+                className="w-full flex items-center justify-between text-left text-xs font-semibold text-slate-800 hover:text-[#0b2d8a] cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <Archive className="w-4 h-4 text-slate-500" />
+                  Retired Public Keys
+                  <span className="font-normal text-slate-500 tabular-nums">
+                    · {(config.retiredPublicKeys || []).length} archived
+                  </span>
+                </span>
+                {showRetiredKeys ? (
+                  <ChevronUp className="w-4 h-4 text-slate-500" />
                 ) : (
-                  <>All certificates in the Studio vault are PQ-protected.</>
-                )}{' '}
-                {config.sheetUrlConfigured && (
-                  <>
-                    Your live Google Sheet certificates stay untouched (no Sheet edits, no printed QR changes)—click{' '}
-                    <strong>Import &amp; Upgrade Google Sheet to PQ</strong> to pull all 500+ Sheet certificates and dual-sign them for your Netlify verification site.
-                  </>
+                  <ChevronDown className="w-4 h-4 text-slate-500" />
                 )}
-              </p>
+              </button>
+
+              {showRetiredKeys && (
+                <div className="mt-3">
+                  {!(config.retiredPublicKeys || []).length ? (
+                    <p className="text-xs text-slate-500 py-2">
+                      No keys have been rotated yet. Whenever you rotate your hybrid keypair, the previous public keys are permanently archived here so older printed QR codes keep verifying forever.
+                    </p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead>
+                          <tr className="border-b border-slate-200 text-slate-500">
+                            <th className="py-2 pr-4 font-medium">Key ID</th>
+                            <th className="py-2 pr-4 font-medium">Algorithm</th>
+                            <th className="py-2 pr-4 font-medium">Created</th>
+                            <th className="py-2 pr-4 font-medium">Retired</th>
+                            <th className="py-2 font-medium">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {(config.retiredPublicKeys || []).map((rk) => (
+                            <tr key={rk.keyId} className="hover:bg-slate-50">
+                              <td className="py-2.5 pr-4 font-mono font-semibold text-slate-900 tabular-nums">
+                                {rk.keyId}
+                              </td>
+                              <td className="py-2.5 pr-4 font-mono text-slate-700">
+                                {rk.pqPublicKeyB64 ? 'Ed25519 + ML-DSA-65' : 'Ed25519'}
+                              </td>
+                              <td className="py-2.5 pr-4 font-mono text-slate-600 tabular-nums">
+                                {rk.createdAt || '—'}
+                              </td>
+                              <td className="py-2.5 pr-4 font-mono text-slate-600 tabular-nums">
+                                {rk.retiredAt}
+                              </td>
+                              <td className="py-2.5 text-[#0d9488] font-medium">
+                                Verification only
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </section>
+
+          <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="flex items-start gap-2.5">
+                <History className="w-5 h-5 text-[#0b2d8a] mt-0.5 shrink-0" />
+                <div>
+                  <h2 className="text-base font-semibold text-[#071b52]">
+                    Backups &amp; Recovery
+                  </h2>
+                  <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
+                    Export passphrase-encrypted offline backups (.mgtvault), preview conflicts before restoring, or roll back to any of the last 10 automatic snapshots.
+                  </p>
+                </div>
+              </div>
               <div className="flex flex-wrap items-center gap-2">
-                {typeof config.legacyRecordCount === 'number' && config.legacyRecordCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBackupPass('');
+                    setBackupPassConfirm('');
+                    setBackupError(null);
+                    setBackupModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0b2d8a] text-white text-xs font-semibold hover:bg-[#071b52] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Download Encrypted Backup
+                </button>
+                <button
+                  type="button"
+                  onClick={openFileRestoreModal}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Restore from Backup
+                </button>
+              </div>
+            </div>
+
+            <div className="pt-4 border-t border-slate-200 space-y-3">
+              <div className="flex items-center justify-between gap-4">
+                <div className="text-xs font-semibold text-slate-800">
+                  Automatic Snapshots
+                  <span className="font-normal text-slate-500 tabular-nums">
+                    {' '}· {snapshots.length} of 10 saved
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleSaveManualSnapshot}
+                  className="text-xs font-semibold text-[#0b2d8a] hover:underline disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Save Snapshot Now
+                </button>
+              </div>
+
+              {snapshotsLoading ? (
+                <div className="space-y-2 py-2">
+                  {[0, 1, 2].map((i) => (
+                    <div key={i} className="h-9 bg-slate-100 rounded-md animate-pulse" />
+                  ))}
+                </div>
+              ) : !snapshots.length ? (
+                <div className="py-6 text-center text-xs text-slate-500 border-t border-slate-100">
+                  <p>
+                    Restore points are saved automatically before key rotation, PQ upgrades, sheet overwrites, and restores.
+                  </p>
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => handleUpgradeLegacyPq(false)}
-                    className="px-3.5 py-2 rounded-lg bg-white border border-violet-300 text-violet-900 font-semibold hover:bg-violet-100/60 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                    onClick={handleSaveManualSnapshot}
+                    className="mt-3 px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
                   >
-                    Upgrade Vault Only ({config.legacyRecordCount})
+                    Save Snapshot Now
                   </button>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-slate-500">
+                        <th className="py-2 pr-4 font-medium">Saved At</th>
+                        <th className="py-2 pr-4 font-medium">Trigger</th>
+                        <th className="py-2 pr-4 font-medium text-right">Certificates</th>
+                        <th className="py-2 pr-4 font-medium">Key ID</th>
+                        <th className="py-2 text-right font-medium">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {snapshots.map((snap) => (
+                        <tr key={snap.id} className="hover:bg-slate-50">
+                          <td className="py-2.5 pr-4 font-mono text-slate-700 tabular-nums whitespace-nowrap">
+                            {new Date(snap.createdAt).toLocaleString()}
+                          </td>
+                          <td className="py-2.5 pr-4 text-slate-800 whitespace-nowrap">
+                            {formatSnapshotReason(snap.reason)}
+                          </td>
+                          <td className="py-2.5 pr-4 text-right font-mono text-slate-700 tabular-nums">
+                            {snap.recordCount}
+                          </td>
+                          <td className="py-2.5 pr-4 font-mono text-slate-700 tabular-nums">
+                            {snap.activeKeyId}
+                          </td>
+                          <td className="py-2.5 text-right">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenSnapshotPreview(snap)}
+                              className="font-semibold text-[#0b2d8a] hover:underline whitespace-nowrap cursor-pointer"
+                            >
+                              Restore
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {rotateModalOpen && (
+            <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+              <form
+                onSubmit={handleConfirmRotateKey}
+                className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-6 space-y-4 shadow-xl"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <ShieldAlert className="w-5 h-5 text-[#dc2626] shrink-0" />
+                    <h3 className="text-base font-semibold text-slate-900">
+                      Rotate Hybrid Keypairs
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setRotateModalOpen(false)}
+                    className="p-1 rounded-md text-slate-500 hover:bg-slate-100 cursor-pointer"
+                    aria-label="Close"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="text-xs text-slate-700 space-y-2 leading-relaxed">
+                  <p>
+                    You are about to replace active signing key{' '}
+                    <strong className="font-mono text-slate-900">{config.keyId}</strong> with a brand-new Ed25519 + ML-DSA-65 keypair.
+                  </p>
+                  <p className="text-slate-600">
+                    <strong>Built-in safety net:</strong> an automatic snapshot is saved first, and the current public keys are permanently archived so all existing printed QR codes continue verifying after you re-deploy Netlify.
+                  </p>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="rotate-confirm" className="block text-xs font-medium text-slate-700">
+                    Type <span className="font-mono font-semibold text-slate-900">ROTATE</span> to confirm
+                  </label>
+                  <input
+                    id="rotate-confirm"
+                    type="text"
+                    value={rotateConfirmText}
+                    onChange={(e) => {
+                      setRotateConfirmText(e.target.value);
+                      setRotateError(null);
+                    }}
+                    placeholder="ROTATE"
+                    autoComplete="off"
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#dc2626]/30 focus:border-[#dc2626]"
+                  />
+                </div>
+
+                {rotateError && (
+                  <p className="text-xs text-[#dc2626] font-medium">{rotateError}</p>
                 )}
-                {config.sheetUrlConfigured && (
+
+                <div className="flex items-center justify-end gap-2 pt-2">
                   <button
                     type="button"
-                    disabled={busy}
-                    onClick={() => handleUpgradeLegacyPq(true)}
-                    className="px-4 py-2 rounded-lg bg-[#6d28f5] text-white font-semibold hover:bg-[#5b21b6] disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                    onClick={() => setRotateModalOpen(false)}
+                    className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
                   >
-                    {busy ? 'Upgrading...' : 'Import & Upgrade Google Sheet to PQ'}
+                    Cancel
                   </button>
+                  <button
+                    type="submit"
+                    disabled={modalBusy || rotateConfirmText.trim() !== 'ROTATE'}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#dc2626] text-white text-xs font-semibold hover:bg-red-700 disabled:opacity-45 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    {modalBusy ? 'Rotating...' : 'Rotate Keys Now'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {backupModalOpen && (
+            <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+              <form
+                onSubmit={handleExportEncryptedBackup}
+                className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-6 space-y-4 shadow-xl"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Download className="w-5 h-5 text-[#0b2d8a] shrink-0" />
+                    <h3 className="text-base font-semibold text-slate-900">
+                      Download Encrypted Backup
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setBackupModalOpen(false)}
+                    className="p-1 rounded-md text-slate-500 hover:bg-slate-100 cursor-pointer"
+                    aria-label="Close"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Includes your active &amp; archived keys, issued certificates, templates, and settings encrypted with AES-256-GCM. Store this passphrase safely—a forgotten passphrase cannot be recovered.
+                </p>
+
+                <div className="space-y-3">
+                  <div className="space-y-1">
+                    <label htmlFor="backup-pass" className="block text-xs font-medium text-slate-700">
+                      Backup Passphrase (min. 10 characters)
+                    </label>
+                    <input
+                      id="backup-pass"
+                      type="password"
+                      value={backupPass}
+                      onChange={(e) => {
+                        setBackupPass(e.target.value);
+                        setBackupError(null);
+                      }}
+                      autoComplete="new-password"
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0b2d8a]/25 focus:border-[#0b2d8a]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="backup-pass-confirm" className="block text-xs font-medium text-slate-700">
+                      Confirm Passphrase
+                    </label>
+                    <input
+                      id="backup-pass-confirm"
+                      type="password"
+                      value={backupPassConfirm}
+                      onChange={(e) => {
+                        setBackupPassConfirm(e.target.value);
+                        setBackupError(null);
+                      }}
+                      autoComplete="new-password"
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0b2d8a]/25 focus:border-[#0b2d8a]"
+                    />
+                  </div>
+                </div>
+
+                {backupError && (
+                  <p className="text-xs text-[#dc2626] font-medium">{backupError}</p>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setBackupModalOpen(false)}
+                    className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={modalBusy}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0b2d8a] text-white text-xs font-semibold hover:bg-[#071b52] disabled:opacity-50 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    {modalBusy ? 'Encrypting...' : 'Encrypt & Download'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {restoreModalOpen && (
+            <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+              <div className="w-full max-w-lg bg-white border border-slate-200 rounded-xl p-6 space-y-4 shadow-xl">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Upload className="w-5 h-5 text-[#0b2d8a] shrink-0" />
+                    <h3 className="text-base font-semibold text-slate-900">
+                      {restorePreview
+                        ? 'Preview & Confirm Restore'
+                        : restoreSource === 'snapshot'
+                          ? 'Inspecting Snapshot...'
+                          : 'Restore from Encrypted Backup'}
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setRestoreModalOpen(false)}
+                    className="p-1 rounded-md text-slate-500 hover:bg-slate-100 cursor-pointer"
+                    aria-label="Close"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {!restorePreview && restoreSource === 'file' && (
+                  <form onSubmit={handlePreviewBackupRestore} className="space-y-4">
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      Upload a <span className="font-mono">.mgtvault</span> file and enter its passphrase. Nothing in your live vault changes until you review the comparison and confirm.
+                    </p>
+                    <div className="space-y-1.5">
+                      <label htmlFor="restore-file" className="block text-xs font-medium text-slate-700">
+                        Encrypted Backup File
+                      </label>
+                      <input
+                        id="restore-file"
+                        type="file"
+                        accept=".mgtvault,.json,application/json"
+                        onChange={(e) => handleRestoreFileSelected(e.target.files?.[0] || null)}
+                        className="w-full text-xs text-slate-700 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border file:border-slate-300 file:bg-white file:text-xs file:font-semibold file:text-slate-800 hover:file:bg-slate-50"
+                      />
+                      {restoreFileName && (
+                        <p className="text-[11px] font-mono text-[#0d9488]">Loaded: {restoreFileName}</p>
+                      )}
+                    </div>
+                    <div className="space-y-1.5">
+                      <label htmlFor="restore-pass" className="block text-xs font-medium text-slate-700">
+                        Backup Passphrase
+                      </label>
+                      <input
+                        id="restore-pass"
+                        type="password"
+                        value={restorePass}
+                        onChange={(e) => {
+                          setRestorePass(e.target.value);
+                          setRestoreError(null);
+                        }}
+                        autoComplete="current-password"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0b2d8a]/25 focus:border-[#0b2d8a]"
+                      />
+                    </div>
+                    {restoreError && (
+                      <p className="text-xs text-[#dc2626] font-medium">{restoreError}</p>
+                    )}
+                    <div className="flex items-center justify-end gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setRestoreModalOpen(false)}
+                        className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={modalBusy}
+                        className="px-4 py-2 rounded-lg bg-[#0b2d8a] text-white text-xs font-semibold hover:bg-[#071b52] disabled:opacity-50 cursor-pointer"
+                      >
+                        {modalBusy ? 'Decrypting...' : 'Decrypt & Preview'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {!restorePreview && restoreSource === 'snapshot' && (
+                  <div className="py-4 space-y-3">
+                    {modalBusy && (
+                      <p className="text-xs text-slate-600">Comparing snapshot against your active vault...</p>
+                    )}
+                    {restoreError && (
+                      <p className="text-xs text-[#dc2626] font-medium">{restoreError}</p>
+                    )}
+                  </div>
+                )}
+
+                {restorePreview && (
+                  <div className="space-y-4">
+                    <div className="text-xs text-slate-600">
+                      <span className="font-semibold text-slate-900">{restorePreview.sourceLabel}</span>
+                      {restorePreview.backupCreatedAt && (
+                        <>
+                          {' '}· <span className="font-mono tabular-nums">{new Date(restorePreview.backupCreatedAt).toLocaleString()}</span>
+                        </>
+                      )}
+                    </div>
+
+                    <div className="overflow-x-auto border-y border-slate-200">
+                      <table className="w-full text-xs border-collapse">
+                        <thead>
+                          <tr className="border-b border-slate-200 text-slate-500">
+                            <th className="py-2 text-left font-medium">Item</th>
+                            <th className="py-2 text-right font-medium">Current</th>
+                            <th className="py-2 text-right font-medium">Incoming</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 tabular-nums font-mono">
+                          <tr>
+                            <td className="py-2 font-sans text-slate-700">Unique Certificates</td>
+                            <td className="py-2 text-right text-slate-900">{restorePreview.current.recordCount}</td>
+                            <td className="py-2 text-right text-slate-900">{restorePreview.incoming.recordCount}</td>
+                          </tr>
+                          <tr>
+                            <td className="py-2 font-sans text-slate-700">Templates</td>
+                            <td className="py-2 text-right text-slate-900">{restorePreview.current.templateCount}</td>
+                            <td className="py-2 text-right text-slate-900">{restorePreview.incoming.templateCount}</td>
+                          </tr>
+                          <tr>
+                            <td className="py-2 font-sans text-slate-700">Active Key ID</td>
+                            <td className="py-2 text-right text-slate-900">{restorePreview.current.activeKeyId}</td>
+                            <td className="py-2 text-right text-slate-900">{restorePreview.incoming.activeKeyId}</td>
+                          </tr>
+                          <tr>
+                            <td className="py-2 font-sans text-slate-700">Archived Public Keys</td>
+                            <td className="py-2 text-right text-slate-900">{restorePreview.current.archivedKeyCount}</td>
+                            <td className="py-2 text-right text-slate-900">{restorePreview.incoming.archivedKeyCount}</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <p className="text-xs text-slate-600 tabular-nums leading-relaxed">
+                      <strong className="text-[#0d9488]">+{restorePreview.diff.newRecords} new</strong> certificate(s) ·{' '}
+                      {restorePreview.diff.matchingRecords} matching ·{' '}
+                      <span className={restorePreview.diff.statusConflicts > 0 ? 'text-[#d97706] font-semibold' : ''}>
+                        {restorePreview.diff.statusConflicts} status conflict(s)
+                      </span>{' '}
+                      · +{restorePreview.diff.templatesToAdd} template(s) · +{restorePreview.diff.archivedKeysToAdd} archived key(s)
+                    </p>
+
+                    <div className="space-y-2 text-xs">
+                      <label className="flex items-start gap-2.5 p-3 rounded-lg border border-slate-200 cursor-pointer hover:bg-slate-50">
+                        <input
+                          type="radio"
+                          name="restore-mode"
+                          checked={restoreMode === 'merge'}
+                          onChange={() => setRestoreMode('merge')}
+                          className="mt-0.5"
+                        />
+                        <span>
+                          <span className="font-semibold text-slate-900 block">
+                            Merge missing records &amp; archive keys (Recommended)
+                          </span>
+                          <span className="text-slate-600">
+                            Keeps your current active signing key and existing records intact while adding missing certificates, templates, and older public keys.
+                          </span>
+                        </span>
+                      </label>
+                      <label className="flex items-start gap-2.5 p-3 rounded-lg border border-slate-200 cursor-pointer hover:bg-slate-50">
+                        <input
+                          type="radio"
+                          name="restore-mode"
+                          checked={restoreMode === 'replace'}
+                          onChange={() => setRestoreMode('replace')}
+                          className="mt-0.5"
+                        />
+                        <span>
+                          <span className="font-semibold text-slate-900 block">
+                            Full replace (auto-snapshot saved first)
+                          </span>
+                          <span className="text-slate-600">
+                            Overwrites the entire vault with this backup’s keys, batches, templates, and settings.
+                          </span>
+                        </span>
+                      </label>
+                    </div>
+
+                    {restoreError && (
+                      <p className="text-xs text-[#dc2626] font-medium">{restoreError}</p>
+                    )}
+
+                    <div className="flex items-center justify-end gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setRestoreModalOpen(false)}
+                        className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={modalBusy}
+                        onClick={handleApplyRestore}
+                        className={`px-4 py-2 rounded-lg text-white text-xs font-semibold disabled:opacity-50 cursor-pointer ${
+                          restoreMode === 'replace'
+                            ? 'bg-[#dc2626] hover:bg-red-700'
+                            : 'bg-[#0b2d8a] hover:bg-[#071b52]'
+                        }`}
+                      >
+                        {modalBusy
+                          ? 'Restoring...'
+                          : restoreMode === 'replace'
+                            ? 'Save Snapshot & Replace Vault'
+                            : 'Merge into Vault'}
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
             </div>
           )}
-
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={handleRotateKey}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              Rotate Hybrid Keypairs
-            </button>
-          </div>
-        </section>
+        </div>
       )}
 
       {section === 'lms' && (

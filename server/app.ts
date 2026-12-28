@@ -58,6 +58,45 @@ export interface StoredLmsKey {
   lastUsedAt?: string;
 }
 
+export interface RetiredPublicKey {
+  keyId: string;
+  publicKeyB64: string;
+  pqAlg?: 'ML-DSA-65';
+  pqPublicKeyB64?: string;
+  createdAt: string;
+  retiredAt: string;
+}
+
+export type SnapshotReason =
+  | 'pre-rotate'
+  | 'pre-pq-upgrade'
+  | 'pre-restore'
+  | 'pre-rollback'
+  | 'pre-publish'
+  | 'manual';
+
+export interface VaultSnapshotMeta {
+  id: string;
+  createdAt: string;
+  reason: SnapshotReason;
+  recordCount: number;
+  batchCount: number;
+  activeKeyId: string;
+  archivedKeyCount: number;
+}
+
+export interface EncryptedBackupEnvelope {
+  format: 'megathil-vault-backup';
+  version: 1;
+  createdAt: string;
+  kdf: 'scrypt';
+  salt: string;
+  cipher: 'aes-256-gcm';
+  iv: string;
+  authTag: string;
+  ciphertext: string;
+}
+
 export interface VaultData {
   sessionSecret?: string;
   users: StoredUser[];
@@ -70,6 +109,7 @@ export interface VaultData {
     pqSecretKeyB64?: string;
     createdAt: string;
   };
+  retiredPublicKeys?: RetiredPublicKey[];
   templates: Record<string, unknown>[];
   batches: StoredBatch[];
   lmsApiKeys: StoredLmsKey[];
@@ -166,6 +206,7 @@ function createInitialVault(): VaultData {
     sessionSecret: crypto.randomBytes(32).toString('hex'),
     users: [],
     signingKey: createHybridSigningKey(),
+    retiredPublicKeys: [],
     templates: [],
     batches: [],
     lmsApiKeys: [],
@@ -185,6 +226,21 @@ function createInitialVault(): VaultData {
   };
 }
 
+function sanitizeRetiredKey(entry: Partial<RetiredPublicKey> | null | undefined): RetiredPublicKey | null {
+  if (!entry || typeof entry !== 'object') return null;
+  if (typeof entry.keyId !== 'string' || typeof entry.publicKeyB64 !== 'string') return null;
+  if (!entry.keyId.trim() || !entry.publicKeyB64.trim()) return null;
+  return {
+    keyId: entry.keyId.trim(),
+    publicKeyB64: entry.publicKeyB64.trim(),
+    ...(entry.pqPublicKeyB64
+      ? { pqAlg: 'ML-DSA-65' as const, pqPublicKeyB64: String(entry.pqPublicKeyB64).trim() }
+      : {}),
+    createdAt: String(entry.createdAt || ''),
+    retiredAt: String(entry.retiredAt || new Date().toISOString().slice(0, 10)),
+  };
+}
+
 function normalizeVault(raw: Partial<VaultData>): { vault: VaultData; migrated: boolean } {
   const fallback = createInitialVault();
   let migrated = !raw.sessionSecret;
@@ -197,10 +253,21 @@ function normalizeVault(raw: Partial<VaultData>): { vault: VaultData; migrated: 
     };
     migrated = true;
   }
+  const retiredRaw = Array.isArray(raw.retiredPublicKeys) ? raw.retiredPublicKeys : [];
+  const retiredSeen = new Set<string>();
+  const retiredPublicKeys: RetiredPublicKey[] = [];
+  for (const r of retiredRaw) {
+    const clean = sanitizeRetiredKey(r);
+    if (clean && !retiredSeen.has(clean.keyId)) {
+      retiredSeen.add(clean.keyId);
+      retiredPublicKeys.push(clean);
+    }
+  }
   const vault: VaultData = {
     sessionSecret: raw.sessionSecret || fallback.sessionSecret,
     users: Array.isArray(raw.users) ? raw.users : [],
     signingKey,
+    retiredPublicKeys,
     templates: Array.isArray(raw.templates) ? raw.templates : [],
     batches: Array.isArray(raw.batches) ? raw.batches : [],
     lmsApiKeys: Array.isArray(raw.lmsApiKeys) ? raw.lmsApiKeys : [],
@@ -284,6 +351,421 @@ async function saveVault(vault: VaultData): Promise<void> {
   }
   fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.writeFileSync(VAULT_FILE, JSON.stringify(vault, null, 2), 'utf8');
+}
+
+const SNAPSHOTS_DIR = path.resolve(DATA_DIR, 'snapshots');
+const SNAPSHOTS_INDEX_FILE = path.join(SNAPSHOTS_DIR, 'index.json');
+const MAX_AUTO_SNAPSHOTS = 10;
+const SAFE_SNAPSHOT_ID = /^[a-zA-Z0-9_-]{4,80}$/;
+
+function resolveSnapshotFilePath(id: string): string {
+  if (!SAFE_SNAPSHOT_ID.test(id)) {
+    throw new Error('Invalid snapshot ID.');
+  }
+  const resolved = path.resolve(SNAPSHOTS_DIR, `${id}.json`);
+  if (!resolved.startsWith(SNAPSHOTS_DIR + path.sep)) {
+    throw new Error('Invalid snapshot path.');
+  }
+  return resolved;
+}
+
+function countUniqueRecords(vault: VaultData): number {
+  const seen = new Set<string>();
+  for (const b of vault.batches) {
+    for (const r of b.records) {
+      seen.add(r.slug);
+    }
+  }
+  return seen.size;
+}
+
+async function listSnapshots(): Promise<VaultSnapshotMeta[]> {
+  if (isNetlifyBlobsAvailable()) {
+    const store = getBlobsStore();
+    const list = (await store.get('snapshots/index.json', { type: 'json' })) as VaultSnapshotMeta[] | null;
+    return Array.isArray(list) ? list : [];
+  }
+  if (isServerlessRuntime()) return [];
+  if (!fs.existsSync(SNAPSHOTS_INDEX_FILE)) return [];
+  try {
+    const raw = JSON.parse(fs.readFileSync(SNAPSHOTS_INDEX_FILE, 'utf8'));
+    return Array.isArray(raw) ? raw : [];
+  } catch {
+    return [];
+  }
+}
+
+async function saveSnapshotsIndex(list: VaultSnapshotMeta[]): Promise<void> {
+  if (isNetlifyBlobsAvailable()) {
+    const store = getBlobsStore();
+    await store.setJSON('snapshots/index.json', list);
+    return;
+  }
+  if (isServerlessRuntime()) return;
+  fs.mkdirSync(SNAPSHOTS_DIR, { recursive: true });
+  fs.writeFileSync(SNAPSHOTS_INDEX_FILE, JSON.stringify(list, null, 2), 'utf8');
+}
+
+async function saveSnapshot(vault: VaultData, reason: SnapshotReason): Promise<VaultSnapshotMeta> {
+  const now = new Date();
+  const stamp = now.toISOString().replace(/[:.]/g, '-');
+  const id = `snap_${stamp}_${crypto.randomBytes(3).toString('hex')}`;
+  const meta: VaultSnapshotMeta = {
+    id,
+    createdAt: now.toISOString(),
+    reason,
+    recordCount: countUniqueRecords(vault),
+    batchCount: vault.batches.length,
+    activeKeyId: vault.signingKey.keyId,
+    archivedKeyCount: (vault.retiredPublicKeys || []).length,
+  };
+
+  if (isNetlifyBlobsAvailable()) {
+    const store = getBlobsStore();
+    await store.setJSON(`snapshots/${id}.json`, vault);
+    const existing = await listSnapshots();
+    const updated = [meta, ...existing];
+    const pruned = updated.slice(MAX_AUTO_SNAPSHOTS);
+    const kept = updated.slice(0, MAX_AUTO_SNAPSHOTS);
+    await saveSnapshotsIndex(kept);
+    for (const old of pruned) {
+      if (SAFE_SNAPSHOT_ID.test(old.id)) {
+        try {
+          await store.delete(`snapshots/${old.id}.json`);
+        } catch {
+          // non-fatal prune cleanup
+        }
+      }
+    }
+    return meta;
+  }
+
+  if (!isServerlessRuntime()) {
+    fs.mkdirSync(SNAPSHOTS_DIR, { recursive: true });
+    const filePath = resolveSnapshotFilePath(id);
+    fs.writeFileSync(filePath, JSON.stringify(vault), 'utf8');
+    const existing = await listSnapshots();
+    const updated = [meta, ...existing];
+    const pruned = updated.slice(MAX_AUTO_SNAPSHOTS);
+    const kept = updated.slice(0, MAX_AUTO_SNAPSHOTS);
+    await saveSnapshotsIndex(kept);
+    for (const old of pruned) {
+      try {
+        const oldPath = resolveSnapshotFilePath(old.id);
+        if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
+      } catch {
+        // non-fatal prune cleanup
+      }
+    }
+  }
+  return meta;
+}
+
+async function loadSnapshot(id: string): Promise<VaultData | null> {
+  if (!SAFE_SNAPSHOT_ID.test(id)) return null;
+  if (isNetlifyBlobsAvailable()) {
+    const store = getBlobsStore();
+    const raw = (await store.get(`snapshots/${id}.json`, { type: 'json' })) as Partial<VaultData> | null;
+    if (!raw || typeof raw !== 'object') return null;
+    return normalizeVault(raw).vault;
+  }
+  if (isServerlessRuntime()) return null;
+  const filePath = resolveSnapshotFilePath(id);
+  if (!fs.existsSync(filePath)) return null;
+  try {
+    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<VaultData>;
+    return normalizeVault(raw).vault;
+  } catch {
+    return null;
+  }
+}
+
+function encryptVaultBackup(vault: VaultData, passphrase: string): EncryptedBackupEnvelope {
+  const salt = crypto.randomBytes(16);
+  const iv = crypto.randomBytes(12);
+  const key = crypto.scryptSync(passphrase, salt, 32, { N: 16384, r: 8, p: 1 });
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const plaintext = Buffer.from(JSON.stringify(vault), 'utf8');
+  const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return {
+    format: 'megathil-vault-backup',
+    version: 1,
+    createdAt: new Date().toISOString(),
+    kdf: 'scrypt',
+    salt: salt.toString('base64'),
+    cipher: 'aes-256-gcm',
+    iv: iv.toString('base64'),
+    authTag: authTag.toString('base64'),
+    ciphertext: encrypted.toString('base64'),
+  };
+}
+
+function decryptVaultBackup(
+  envelopeRaw: unknown,
+  passphrase: string
+): { vault: VaultData; createdAt: string } {
+  if (!envelopeRaw || typeof envelopeRaw !== 'object') {
+    throw new Error('Invalid backup file format.');
+  }
+  const env = envelopeRaw as Partial<EncryptedBackupEnvelope>;
+  if (env.format !== 'megathil-vault-backup' || env.version !== 1 || env.cipher !== 'aes-256-gcm') {
+    throw new Error('Unsupported backup file format or version.');
+  }
+  if (
+    typeof env.salt !== 'string' ||
+    typeof env.iv !== 'string' ||
+    typeof env.authTag !== 'string' ||
+    typeof env.ciphertext !== 'string'
+  ) {
+    throw new Error('Backup file is missing required encryption fields.');
+  }
+  try {
+    const salt = Buffer.from(env.salt, 'base64');
+    const iv = Buffer.from(env.iv, 'base64');
+    const authTag = Buffer.from(env.authTag, 'base64');
+    const ciphertext = Buffer.from(env.ciphertext, 'base64');
+    if (salt.length < 8 || iv.length !== 12 || authTag.length !== 16 || ciphertext.length === 0) {
+      throw new Error('Malformed encrypted payload.');
+    }
+    const key = crypto.scryptSync(passphrase, salt, 32, { N: 16384, r: 8, p: 1 });
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(authTag);
+    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    const parsed = JSON.parse(decrypted.toString('utf8')) as Partial<VaultData>;
+    if (!parsed || typeof parsed !== 'object' || !parsed.signingKey) {
+      throw new Error('Decrypted backup payload is invalid.');
+    }
+    return {
+      vault: normalizeVault(parsed).vault,
+      createdAt: String(env.createdAt || ''),
+    };
+  } catch {
+    throw new Error('Wrong passphrase or corrupted backup file.');
+  }
+}
+
+function collectPublicKeyCandidates(vault: VaultData): {
+  keyId: string;
+  publicKeyB64: string;
+  pqPublicKeyB64?: string;
+  isRetired: boolean;
+}[] {
+  const list = [
+    {
+      keyId: vault.signingKey.keyId,
+      publicKeyB64: vault.signingKey.publicKeyB64,
+      pqPublicKeyB64: vault.signingKey.pqPublicKeyB64,
+      isRetired: false,
+    },
+  ];
+  for (const r of vault.retiredPublicKeys || []) {
+    if (r.publicKeyB64) {
+      list.push({
+        keyId: r.keyId,
+        publicKeyB64: r.publicKeyB64,
+        pqPublicKeyB64: r.pqPublicKeyB64,
+        isRetired: true,
+      });
+    }
+  }
+  return list;
+}
+
+function verifyTokenWithKeyring(
+  vault: VaultData,
+  pBytes: Uint8Array,
+  edSigBytes: Uint8Array,
+  pqSigStr?: string
+): {
+  valid: boolean;
+  edOk: boolean;
+  pqOk: boolean;
+  keyId: string;
+  isRetired: boolean;
+  sigAlg: 'Ed25519+ML-DSA-65' | 'Ed25519';
+} {
+  const candidates = collectPublicKeyCandidates(vault);
+  const sigAlg: 'Ed25519+ML-DSA-65' | 'Ed25519' = pqSigStr ? 'Ed25519+ML-DSA-65' : 'Ed25519';
+  let pqSigBytes: Uint8Array | null = null;
+  if (pqSigStr) {
+    try {
+      pqSigBytes = fromBase64Url(pqSigStr);
+    } catch {
+      return { valid: false, edOk: false, pqOk: false, keyId: '', isRetired: false, sigAlg };
+    }
+  }
+  for (const cand of candidates) {
+    try {
+      const edPub = fromBase64Url(cand.publicKeyB64);
+      const edOk =
+        edSigBytes.length === 64 &&
+        edPub.length === 32 &&
+        nacl.sign.detached.verify(pBytes, edSigBytes, edPub);
+      if (!edOk) continue;
+      if (pqSigBytes) {
+        if (!cand.pqPublicKeyB64) continue;
+        const pqPubBytes = fromBase64Url(cand.pqPublicKeyB64);
+        const pqOk =
+          pqSigBytes.length === 3309 &&
+          pqPubBytes.length === 1952 &&
+          ml_dsa65.verify(pqSigBytes, pBytes, pqPubBytes);
+        if (!pqOk) continue;
+        return { valid: true, edOk: true, pqOk: true, keyId: cand.keyId, isRetired: cand.isRetired, sigAlg };
+      }
+      return { valid: true, edOk: true, pqOk: false, keyId: cand.keyId, isRetired: cand.isRetired, sigAlg };
+    } catch {
+      continue;
+    }
+  }
+  return { valid: false, edOk: false, pqOk: false, keyId: '', isRetired: false, sigAlg };
+}
+
+function computeVaultDiff(
+  current: VaultData,
+  incoming: VaultData,
+  sourceLabel: string,
+  backupCreatedAt: string
+) {
+  const curBySlug = new Map<string, StoredRecord>();
+  for (const b of current.batches) {
+    for (const r of b.records) curBySlug.set(r.slug, r);
+  }
+  const incBySlug = new Map<string, StoredRecord>();
+  for (const b of incoming.batches) {
+    for (const r of b.records) incBySlug.set(r.slug, r);
+  }
+  let newRecords = 0;
+  let matchingRecords = 0;
+  let statusConflicts = 0;
+  for (const [slug, incRec] of incBySlug) {
+    const curRec = curBySlug.get(slug);
+    if (!curRec) newRecords += 1;
+    else {
+      matchingRecords += 1;
+      if (curRec.status !== incRec.status) statusConflicts += 1;
+    }
+  }
+  const curTplIds = new Set(current.templates.map((t) => String(t.id || '')));
+  const templatesToAdd = incoming.templates.filter((t) => !curTplIds.has(String(t.id || ''))).length;
+
+  const curKeyIds = new Set<string>([
+    current.signingKey.keyId,
+    ...(current.retiredPublicKeys || []).map((k) => k.keyId),
+  ]);
+  let archivedKeysToAdd = 0;
+  const incKeySet = new Set<string>();
+  for (const k of incoming.retiredPublicKeys || []) {
+    if (!curKeyIds.has(k.keyId) && !incKeySet.has(k.keyId)) {
+      incKeySet.add(k.keyId);
+      archivedKeysToAdd += 1;
+    }
+  }
+  if (!curKeyIds.has(incoming.signingKey.keyId) && !incKeySet.has(incoming.signingKey.keyId)) {
+    archivedKeysToAdd += 1;
+  }
+
+  return {
+    sourceLabel,
+    backupCreatedAt,
+    current: {
+      recordCount: curBySlug.size,
+      batchCount: current.batches.length,
+      templateCount: current.templates.length,
+      activeKeyId: current.signingKey.keyId,
+      archivedKeyCount: (current.retiredPublicKeys || []).length,
+    },
+    incoming: {
+      recordCount: incBySlug.size,
+      batchCount: incoming.batches.length,
+      templateCount: incoming.templates.length,
+      activeKeyId: incoming.signingKey.keyId,
+      archivedKeyCount: (incoming.retiredPublicKeys || []).length,
+    },
+    diff: {
+      newRecords,
+      matchingRecords,
+      statusConflicts,
+      templatesToAdd,
+      archivedKeysToAdd,
+      activeKeyChanged: current.signingKey.keyId !== incoming.signingKey.keyId,
+    },
+  };
+}
+
+function mergeVaults(current: VaultData, incoming: VaultData): VaultData {
+  // Archive any retired keys from both sides plus incoming's active public key if different
+  const mergedRetired: RetiredPublicKey[] = [...(current.retiredPublicKeys || [])];
+  const seenKeys = new Set<string>([
+    current.signingKey.keyId,
+    ...mergedRetired.map((k) => k.keyId),
+  ]);
+  for (const k of incoming.retiredPublicKeys || []) {
+    const clean = sanitizeRetiredKey(k);
+    if (clean && !seenKeys.has(clean.keyId)) {
+      seenKeys.add(clean.keyId);
+      mergedRetired.push(clean);
+    }
+  }
+  if (!seenKeys.has(incoming.signingKey.keyId)) {
+    mergedRetired.push({
+      keyId: incoming.signingKey.keyId,
+      publicKeyB64: incoming.signingKey.publicKeyB64,
+      ...(incoming.signingKey.pqPublicKeyB64
+        ? { pqAlg: 'ML-DSA-65', pqPublicKeyB64: incoming.signingKey.pqPublicKeyB64 }
+        : {}),
+      createdAt: incoming.signingKey.createdAt,
+      retiredAt: new Date().toISOString().slice(0, 10),
+    });
+    seenKeys.add(incoming.signingKey.keyId);
+  }
+
+  // Merge templates by ID (keeping existing local templates untouched)
+  const mergedTemplates = [...current.templates];
+  const seenTplIds = new Set(mergedTemplates.map((t) => String(t.id || '')));
+  for (const tpl of incoming.templates) {
+    const tid = String(tpl.id || '');
+    if (tid && !seenTplIds.has(tid)) {
+      seenTplIds.add(tid);
+      mergedTemplates.push(tpl);
+    }
+  }
+
+  // Merge missing certificate records grouped under their original batch IDs
+  const existingSlugs = new Set<string>();
+  const batchById = new Map<string, StoredBatch>();
+  const mergedBatches: StoredBatch[] = current.batches.map((b) => {
+    const copy: StoredBatch = { ...b, records: [...b.records] };
+    copy.records.forEach((r) => existingSlugs.add(r.slug));
+    batchById.set(copy.id, copy);
+    return copy;
+  });
+
+  for (const incBatch of incoming.batches) {
+    const missing = incBatch.records.filter((r) => !existingSlugs.has(r.slug));
+    if (!missing.length) continue;
+    missing.forEach((r) => existingSlugs.add(r.slug));
+    const target = batchById.get(incBatch.id);
+    if (target) {
+      target.records.push(...missing);
+      target.count = target.records.length;
+    } else {
+      const added: StoredBatch = {
+        ...incBatch,
+        records: missing,
+        count: missing.length,
+      };
+      mergedBatches.push(added);
+      batchById.set(added.id, added);
+    }
+  }
+
+  return {
+    ...current,
+    retiredPublicKeys: mergedRetired,
+    templates: mergedTemplates,
+    batches: mergedBatches,
+  };
 }
 
 function getSessionSecret(vault: VaultData): string {
@@ -1454,6 +1936,14 @@ export function createStudioApp() {
       publicKeyB64: vault.signingKey.publicKeyB64,
       pqAlg: vault.signingKey.pqAlg || 'ML-DSA-65',
       pqPublicKeyB64: vault.signingKey.pqPublicKeyB64 || '',
+      retiredPublicKeys: (vault.retiredPublicKeys || []).map((k) => ({
+        keyId: k.keyId,
+        publicKeyB64: k.publicKeyB64,
+        pqAlg: k.pqAlg || (k.pqPublicKeyB64 ? 'ML-DSA-65' : undefined),
+        pqPublicKeyB64: k.pqPublicKeyB64 || '',
+        createdAt: k.createdAt,
+        retiredAt: k.retiredAt,
+      })),
       legacyRecordCount: vault.batches.reduce(
         (acc, b) => acc + b.records.filter((r) => !r.pqSig).length,
         0
@@ -1502,8 +1992,29 @@ export function createStudioApp() {
   apiRouter.post(
     '/admin/keys/rotate',
     requireAdmin,
-    wrap(async (_req, res) => {
+    wrap(async (req, res) => {
+      const confirmation = String(req.body?.confirm || '').trim();
+      if (confirmation !== 'ROTATE') {
+        res.status(400).json({ error: 'Type ROTATE exactly to confirm hybrid key rotation.' });
+        return;
+      }
       const vault = await loadVault();
+      await saveSnapshot(vault, 'pre-rotate');
+
+      const prev = vault.signingKey;
+      const archived: RetiredPublicKey[] = [...(vault.retiredPublicKeys || [])];
+      if (!archived.some((k) => k.keyId === prev.keyId)) {
+        archived.unshift({
+          keyId: prev.keyId,
+          publicKeyB64: prev.publicKeyB64,
+          ...(prev.pqPublicKeyB64
+            ? { pqAlg: 'ML-DSA-65' as const, pqPublicKeyB64: prev.pqPublicKeyB64 }
+            : {}),
+          createdAt: prev.createdAt,
+          retiredAt: new Date().toISOString().slice(0, 10),
+        });
+      }
+      vault.retiredPublicKeys = archived;
       vault.signingKey = createHybridSigningKey();
       await saveVault(vault);
       res.json({
@@ -1511,8 +2022,162 @@ export function createStudioApp() {
         publicKeyB64: vault.signingKey.publicKeyB64,
         pqAlg: vault.signingKey.pqAlg,
         pqPublicKeyB64: vault.signingKey.pqPublicKeyB64,
+        retiredPublicKeys: vault.retiredPublicKeys,
         keyCreatedAt: vault.signingKey.createdAt,
       });
+    })
+  );
+
+  // -------- BACKUPS, RESTORE & ROLLING AUTOMATIC SNAPSHOTS --------
+  apiRouter.get(
+    '/admin/snapshots',
+    requireAdmin,
+    wrap(async (_req, res) => {
+      const snapshots = await listSnapshots();
+      res.json({ snapshots });
+    })
+  );
+
+  apiRouter.post(
+    '/admin/snapshots',
+    requireAdmin,
+    wrap(async (_req, res) => {
+      const vault = await loadVault();
+      const meta = await saveSnapshot(vault, 'manual');
+      const snapshots = await listSnapshots();
+      res.json({ ok: true, snapshot: meta, snapshots });
+    })
+  );
+
+  apiRouter.post(
+    '/admin/snapshots/:id/preview',
+    requireAdmin,
+    wrap(async (req, res) => {
+      const id = String(req.params.id || '');
+      if (!SAFE_SNAPSHOT_ID.test(id)) {
+        res.status(400).json({ error: 'Invalid snapshot ID.' });
+        return;
+      }
+      const target = await loadSnapshot(id);
+      if (!target) {
+        res.status(404).json({ error: 'Snapshot not found.' });
+        return;
+      }
+      const list = await listSnapshots();
+      const meta = list.find((s) => s.id === id);
+      const current = await loadVault();
+      res.json(
+        computeVaultDiff(
+          current,
+          target,
+          `Snapshot ${meta ? meta.createdAt.slice(0, 19).replace('T', ' ') : id}`,
+          meta?.createdAt || ''
+        )
+      );
+    })
+  );
+
+  apiRouter.post(
+    '/admin/snapshots/:id/restore',
+    requireAdmin,
+    wrap(async (req, res) => {
+      const id = String(req.params.id || '');
+      const mode = req.body?.mode === 'replace' ? 'replace' : 'merge';
+      if (!SAFE_SNAPSHOT_ID.test(id)) {
+        res.status(400).json({ error: 'Invalid snapshot ID.' });
+        return;
+      }
+      const target = await loadSnapshot(id);
+      if (!target) {
+        res.status(404).json({ error: 'Snapshot not found.' });
+        return;
+      }
+      const current = await loadVault();
+      await saveSnapshot(current, 'pre-rollback');
+      const nextVault = mode === 'replace' ? target : mergeVaults(current, target);
+      await saveVault(nextVault);
+      const snapshots = await listSnapshots();
+      res.json({
+        ok: true,
+        mode,
+        recordCount: countUniqueRecords(nextVault),
+        activeKeyId: nextVault.signingKey.keyId,
+        archivedKeyCount: (nextVault.retiredPublicKeys || []).length,
+        snapshots,
+      });
+    })
+  );
+
+  apiRouter.post(
+    '/admin/vault/backup',
+    requireAdmin,
+    wrap(async (req, res) => {
+      const passphrase = String(req.body?.passphrase || '');
+      if (passphrase.length < 10) {
+        res.status(400).json({ error: 'Use a backup passphrase of at least 10 characters.' });
+        return;
+      }
+      const vault = await loadVault();
+      const envelope = encryptVaultBackup(vault, passphrase);
+      const dateStr = new Date().toISOString().slice(0, 10);
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="megathil-vault-backup-${dateStr}.mgtvault"`
+      );
+      res.send(JSON.stringify(envelope, null, 2));
+    })
+  );
+
+  apiRouter.post(
+    '/admin/vault/restore/preview',
+    requireAdmin,
+    wrap(async (req, res) => {
+      const passphrase = String(req.body?.passphrase || '');
+      const envelope = req.body?.envelope;
+      if (!passphrase) {
+        res.status(400).json({ error: 'Enter the backup passphrase.' });
+        return;
+      }
+      try {
+        const { vault: incoming, createdAt } = decryptVaultBackup(envelope, passphrase);
+        const current = await loadVault();
+        res.json(computeVaultDiff(current, incoming, 'Uploaded Backup (.mgtvault)', createdAt));
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Could not decrypt backup.' });
+      }
+    })
+  );
+
+  apiRouter.post(
+    '/admin/vault/restore',
+    requireAdmin,
+    wrap(async (req, res) => {
+      const passphrase = String(req.body?.passphrase || '');
+      const envelope = req.body?.envelope;
+      const mode = req.body?.mode === 'replace' ? 'replace' : 'merge';
+      if (!passphrase) {
+        res.status(400).json({ error: 'Enter the backup passphrase.' });
+        return;
+      }
+      try {
+        const { vault: incoming } = decryptVaultBackup(envelope, passphrase);
+        const current = await loadVault();
+        await saveSnapshot(current, 'pre-restore');
+        const nextVault = mode === 'replace' ? incoming : mergeVaults(current, incoming);
+        await saveVault(nextVault);
+        const snapshots = await listSnapshots();
+        res.json({
+          ok: true,
+          mode,
+          recordCount: countUniqueRecords(nextVault),
+          activeKeyId: nextVault.signingKey.keyId,
+          archivedKeyCount: (nextVault.retiredPublicKeys || []).length,
+          snapshots,
+        });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Restore failed.' });
+      }
     })
   );
 
@@ -1523,6 +2188,7 @@ export function createStudioApp() {
       const u = (req as express.Request & { authUser: StoredUser }).authUser;
       const importFromSheet = req.body?.importFromSheet === true;
       const vault = await loadVault();
+      await saveSnapshot(vault, 'pre-pq-upgrade');
       if (!vault.signingKey.pqSecretKeyB64 || !vault.signingKey.pqPublicKeyB64) {
         const pq = createMlDsa65KeyPair();
         vault.signingKey = { ...vault.signingKey, ...pq };
@@ -2261,6 +2927,9 @@ export function createStudioApp() {
       }
       try {
         const overwrite = req.body?.overwrite === true;
+        if (overwrite) {
+          await saveSnapshot(vault, 'pre-publish');
+        }
         const tpl = vault.templates.find((t) => t.id === batch.templateId);
         const result = await pushToGoogleSheet(vault, batch.records, tpl, overwrite);
         if (result.ok) {
@@ -2433,6 +3102,14 @@ export function createStudioApp() {
       publicKeyB64: vault.signingKey.publicKeyB64,
       pqAlg: vault.signingKey.pqAlg || 'ML-DSA-65',
       pqPublicKeyB64: vault.signingKey.pqPublicKeyB64 || '',
+      retiredPublicKeys: (vault.retiredPublicKeys || []).map((k) => ({
+        keyId: k.keyId,
+        publicKeyB64: k.publicKeyB64,
+        pqAlg: k.pqAlg || (k.pqPublicKeyB64 ? 'ML-DSA-65' : undefined),
+        pqPublicKeyB64: k.pqPublicKeyB64 || '',
+        createdAt: k.createdAt,
+        retiredAt: k.retiredAt,
+      })),
       records: allRecords,
     });
   });
@@ -2498,11 +3175,8 @@ export function createStudioApp() {
         try {
           const pBytes = fromBase64Url(pB64);
           const sBytes = fromBase64Url(sB64);
-          const pubBytes = fromBase64Url(vault.signingKey.publicKeyB64);
-          const validSig =
-            sBytes.length === 64 &&
-            pubBytes.length === 32 &&
-            nacl.sign.detached.verify(pBytes, sBytes, pubBytes);
+          const ringCheck = verifyTokenWithKeyring(vault, pBytes, sBytes);
+          const validSig = ringCheck.valid;
           const payload = JSON.parse(Buffer.from(pBytes).toString('utf8'));
 
           if (!validSig) {
@@ -2659,32 +3333,21 @@ export function createStudioApp() {
           try {
             const pBytes = fromBase64Url(parts[0]);
             const sBytes = fromBase64Url(parts[1]);
-            const edPub = fromBase64Url(vault.signingKey.publicKeyB64);
-            edVerified =
-              sBytes.length === 64 &&
-              edPub.length === 32 &&
-              nacl.sign.detached.verify(pBytes, sBytes, edPub);
-
-            if (found.pqSig && vault.signingKey.pqPublicKeyB64) {
-              const pqSigBytes = fromBase64Url(found.pqSig);
-              const pqPubBytes = fromBase64Url(vault.signingKey.pqPublicKeyB64);
-              pqVerified =
-                pqSigBytes.length === 3309 &&
-                pqPubBytes.length === 1952 &&
-                ml_dsa65.verify(pqSigBytes, pBytes, pqPubBytes);
-              sigAlg = 'Ed25519+ML-DSA-65';
-              if (!edVerified || !pqVerified) {
-                res.json({
-                  valid: false,
-                  status: 'tampered',
-                  headline: 'Certificate verification failed',
-                  detail: 'Hybrid Ed25519 + ML-DSA-65 signature check failed for this record.',
-                  signatureAlg: sigAlg,
-                  pqVerified,
-                  checkedAt,
-                });
-                return;
-              }
+            const ringCheck = verifyTokenWithKeyring(vault, pBytes, sBytes, found.pqSig);
+            edVerified = ringCheck.edOk;
+            pqVerified = ringCheck.pqOk;
+            sigAlg = ringCheck.sigAlg;
+            if (found.pqSig && !ringCheck.valid) {
+              res.json({
+                valid: false,
+                status: 'tampered',
+                headline: 'Certificate verification failed',
+                detail: 'Hybrid Ed25519 + ML-DSA-65 signature check failed for this record.',
+                signatureAlg: sigAlg,
+                pqVerified,
+                checkedAt,
+              });
+              return;
             }
           } catch {
             // fall through to standard response if Sheet record lacked full token

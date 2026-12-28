@@ -146,6 +146,52 @@ export interface LmsApiKeyInfo {
   lastUsedAt?: string;
 }
 
+export interface RetiredPublicKeyInfo {
+  keyId: string;
+  publicKeyB64: string;
+  pqAlg?: string;
+  pqPublicKeyB64?: string;
+  createdAt: string;
+  retiredAt: string;
+}
+
+export interface VaultSnapshotMeta {
+  id: string;
+  createdAt: string;
+  reason: 'pre-rotate' | 'pre-pq-upgrade' | 'pre-restore' | 'pre-rollback' | 'pre-publish' | 'manual';
+  recordCount: number;
+  batchCount: number;
+  activeKeyId: string;
+  archivedKeyCount: number;
+}
+
+export interface RestoreDiffPreview {
+  sourceLabel: string;
+  backupCreatedAt: string;
+  current: {
+    recordCount: number;
+    batchCount: number;
+    templateCount: number;
+    activeKeyId: string;
+    archivedKeyCount: number;
+  };
+  incoming: {
+    recordCount: number;
+    batchCount: number;
+    templateCount: number;
+    activeKeyId: string;
+    archivedKeyCount: number;
+  };
+  diff: {
+    newRecords: number;
+    matchingRecords: number;
+    statusConflicts: number;
+    templatesToAdd: number;
+    archivedKeysToAdd: number;
+    activeKeyChanged: boolean;
+  };
+}
+
 export interface AdminConfigView {
   orgName: string;
   baseUrl: string;
@@ -161,6 +207,7 @@ export interface AdminConfigView {
   publicKeyB64: string;
   pqAlg?: string;
   pqPublicKeyB64?: string;
+  retiredPublicKeys?: RetiredPublicKeyInfo[];
   legacyRecordCount?: number;
   keyCreatedAt: string;
   webhookUrl: string;
