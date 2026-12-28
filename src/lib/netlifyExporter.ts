@@ -40,7 +40,7 @@ function buildPublicNetlifyHtml(params: {
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="robots" content="noindex, nofollow" />
   <meta name="referrer" content="no-referrer" />
   <meta name="theme-color" content="#0b2d8a" />
@@ -95,11 +95,17 @@ function buildPublicNetlifyHtml(params: {
     }
     .container { width: 100%; max-width: 1020px; margin: 0 auto; padding: 0 20px; }
 
-    /* Signature Megathil spectrum ribbon */
+    /* Signature Megathil spectrum ribbon with subtle flowing shimmer */
     .spectrum-bar {
       height: 4px;
       width: 100%;
-      background: linear-gradient(90deg, #0fb89c 0%, #0b2d8a 34%, #6d28f5 68%, #e8489c 100%);
+      background: linear-gradient(90deg, #0fb89c 0%, #0b2d8a 26%, #6d28f5 54%, #e8489c 78%, #0fb89c 100%);
+      background-size: 200% 100%;
+      animation: spectrumFlow 9s linear infinite;
+    }
+    @keyframes spectrumFlow {
+      0% { background-position: 0% 50%; }
+      100% { background-position: 200% 50%; }
     }
 
     /* Clean logo-only sticky header */
@@ -165,12 +171,56 @@ function buildPublicNetlifyHtml(params: {
     .hero-backdrop {
       position: absolute;
       inset: 0 0 auto 0;
-      height: 440px;
+      height: 460px;
       pointer-events: none;
+      overflow: hidden;
       background-image: radial-gradient(rgba(11, 45, 138, 0.075) 1px, transparent 1px);
       background-size: 26px 26px;
       -webkit-mask-image: radial-gradient(ellipse 68% 78% at 50% 24%, #000 30%, transparent 100%);
       mask-image: radial-gradient(ellipse 68% 78% at 50% 24%, #000 30%, transparent 100%);
+    }
+    .aurora-orb {
+      position: absolute;
+      border-radius: 50%;
+      filter: blur(68px);
+      pointer-events: none;
+      opacity: 0.42;
+      will-change: transform;
+    }
+    .aurora-orb.teal {
+      width: 340px; height: 340px;
+      top: -90px; left: -60px;
+      background: rgba(15, 184, 156, 0.36);
+      animation: orbFloatA 15s ease-in-out infinite alternate;
+    }
+    .aurora-orb.violet {
+      width: 360px; height: 360px;
+      top: -110px; right: -70px;
+      background: rgba(109, 40, 245, 0.30);
+      animation: orbFloatB 18s ease-in-out infinite alternate;
+    }
+    .aurora-orb.rose {
+      width: 260px; height: 260px;
+      top: 120px; left: 50%;
+      transform: translateX(-50%);
+      background: rgba(232, 72, 156, 0.16);
+      animation: orbFloatC 14s ease-in-out infinite alternate;
+    }
+    @keyframes orbFloatA {
+      0% { transform: translate3d(0, 0, 0) scale(1); }
+      100% { transform: translate3d(38px, 24px, 0) scale(1.1); }
+    }
+    @keyframes orbFloatB {
+      0% { transform: translate3d(0, 0, 0) scale(1); }
+      100% { transform: translate3d(-40px, 30px, 0) scale(1.08); }
+    }
+    @keyframes orbFloatC {
+      0% { transform: translate3d(-50%, 0, 0) scale(1); }
+      100% { transform: translate3d(-46%, -22px, 0) scale(1.12); }
+    }
+    @keyframes fadeUp {
+      from { opacity: 0; transform: translate3d(0, 14px, 0); }
+      to { opacity: 1; transform: translate3d(0, 0, 0); }
     }
     .hero-inner { position: relative; z-index: 1; }
     .verify-shell {
@@ -180,19 +230,22 @@ function buildPublicNetlifyHtml(params: {
     }
     .verify-shell h1 {
       font-family: "Plus Jakarta Sans", sans-serif;
-      font-size: clamp(2.15rem, 5vw, 3.35rem);
+      font-size: clamp(2rem, 5.4vw, 3.35rem);
       font-weight: 800;
       letter-spacing: -0.035em;
       line-height: 1.08;
       color: var(--ink);
       margin: 0 0 12px;
       text-wrap: balance;
+      animation: fadeUp 480ms cubic-bezier(.22, 1, .36, 1) both;
     }
     .title-accent {
-      background: linear-gradient(96deg, #0b2d8a 0%, #6d28f5 52%, #0fb89c 100%);
+      background: linear-gradient(96deg, #0b2d8a 0%, #6d28f5 48%, #0fb89c 100%);
+      background-size: 160% 100%;
       -webkit-background-clip: text;
       background-clip: text;
       color: transparent;
+      animation: spectrumFlow 10s ease-in-out infinite alternate;
     }
     .hero-sub {
       margin: 0 auto 28px;
@@ -200,6 +253,7 @@ function buildPublicNetlifyHtml(params: {
       font-size: 15.5px;
       color: var(--muted);
       font-weight: 500;
+      animation: fadeUp 540ms 60ms cubic-bezier(.22, 1, .36, 1) both;
     }
     .lookup-card {
       background: var(--surface);
@@ -209,13 +263,23 @@ function buildPublicNetlifyHtml(params: {
       box-shadow:
         0 24px 54px -26px rgba(11, 45, 138, 0.28),
         0 4px 14px -6px rgba(15, 184, 156, 0.16);
-      transition: box-shadow 180ms ease, border-color 180ms ease;
+      transition: box-shadow 200ms ease, border-color 200ms ease, transform 200ms ease;
+      animation: fadeUp 580ms 110ms cubic-bezier(.22, 1, .36, 1) both;
     }
     .lookup-card:focus-within {
-      border-color: rgba(109, 40, 245, 0.42);
+      border-color: rgba(109, 40, 245, 0.44);
+      transform: translateY(-1px);
       box-shadow:
-        0 28px 60px -26px rgba(109, 40, 245, 0.28),
-        0 0 0 4px rgba(15, 184, 156, 0.14);
+        0 28px 60px -26px rgba(109, 40, 245, 0.30),
+        0 0 0 4px rgba(15, 184, 156, 0.16);
+    }
+    .lookup-card.pulse {
+      animation: cardPulse 620ms ease;
+    }
+    @keyframes cardPulse {
+      0% { box-shadow: 0 0 0 0 rgba(109, 40, 245, 0.36); }
+      70% { box-shadow: 0 0 0 12px rgba(15, 184, 156, 0); }
+      100% { box-shadow: 0 24px 54px -26px rgba(11, 45, 138, 0.28); }
     }
     .lookup-form {
       display: flex;
@@ -229,8 +293,28 @@ function buildPublicNetlifyHtml(params: {
       display: flex;
       align-items: center;
       gap: 10px;
-      padding-left: 14px;
+      padding: 0 6px 0 14px;
     }
+    .clear-btn {
+      display: none;
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      border: 0;
+      background: #eef2ff;
+      color: var(--mgt-blue);
+      font-size: 16px;
+      line-height: 1;
+      cursor: pointer;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      touch-action: manipulation;
+      transition: background 150ms ease, transform 120ms ease;
+    }
+    .clear-btn.show { display: inline-flex; }
+    .clear-btn:hover { background: #e0e7ff; }
+    .clear-btn:active { transform: scale(0.9); }
     .input-icon {
       color: var(--mgt-blue);
       opacity: 0.65;
@@ -252,9 +336,12 @@ function buildPublicNetlifyHtml(params: {
       color: #8c9bb3;
     }
     .btn {
+      position: relative;
+      overflow: hidden;
       border: 0;
       border-radius: 12px;
       padding: 12.5px 22px;
+      min-height: 46px;
       font-family: inherit;
       font-weight: 600;
       font-size: 13.5px;
@@ -267,20 +354,33 @@ function buildPublicNetlifyHtml(params: {
       background: linear-gradient(105deg, #0b2d8a 0%, #2a34b8 54%, #6d28f5 100%);
       color: #fff;
       white-space: nowrap;
+      touch-action: manipulation;
+      -webkit-tap-highlight-color: transparent;
       box-shadow: 0 10px 22px -12px rgba(11, 45, 138, 0.6);
-      transition: transform 140ms ease, filter 160ms ease, box-shadow 160ms ease;
+      transition: transform 140ms cubic-bezier(.22, 1, .36, 1), filter 160ms ease, box-shadow 160ms ease;
     }
+    .btn::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(115deg, transparent 30%, rgba(255, 255, 255, 0.24) 50%, transparent 70%);
+      transform: translateX(-120%);
+      transition: transform 560ms ease;
+      pointer-events: none;
+    }
+    .btn:hover::after { transform: translateX(120%); }
     .btn:hover {
       filter: brightness(1.06);
       box-shadow: 0 14px 26px -12px rgba(109, 40, 245, 0.52);
     }
-    .btn:active { transform: translateY(1px); }
+    .btn:active { transform: scale(0.97); }
     .btn.secondary {
       background: var(--surface);
       color: var(--ink);
       border: 1px solid var(--line);
       box-shadow: none;
     }
+    .btn.secondary::after { display: none; }
     .btn.secondary:hover {
       background: #f8faff;
       border-color: rgba(11, 45, 138, 0.28);
@@ -293,7 +393,7 @@ function buildPublicNetlifyHtml(params: {
       box-shadow: 0 10px 20px -12px rgba(10, 102, 194, 0.65);
     }
     .btn.linkedin:hover { background: var(--li-hover); filter: none; }
-    .btn.sm { padding: 9px 14px; font-size: 13px; border-radius: 10px; }
+    .btn.sm { padding: 9px 14px; min-height: 38px; font-size: 13px; border-radius: 10px; }
 
     .trust-row {
       display: inline-flex;
@@ -305,6 +405,7 @@ function buildPublicNetlifyHtml(params: {
       font-size: 12.5px;
       color: var(--muted);
       font-weight: 500;
+      animation: fadeUp 620ms 160ms cubic-bezier(.22, 1, .36, 1) both;
     }
     .trust-item {
       display: inline-flex;
@@ -314,16 +415,51 @@ function buildPublicNetlifyHtml(params: {
     .trust-item svg { color: var(--mgt-teal-dark); flex-shrink: 0; }
     .trust-dot { color: #cbd5e1; }
 
+    /* Interactive animated QR viewfinder */
     .scanner-box {
       margin: 16px auto 0;
       background: #071b52;
-      border-radius: 14px;
+      border-radius: 16px;
       padding: 12px;
       display: none;
       max-width: 400px;
-      box-shadow: 0 22px 46px -22px rgba(7, 27, 82, 0.5);
+      box-shadow: 0 22px 46px -22px rgba(7, 27, 82, 0.52);
+      animation: panelRise 280ms cubic-bezier(.22, 1, .36, 1) both;
     }
-    .scanner-box video { width: 100%; border-radius: 9px; display: block; }
+    .scanner-frame {
+      position: relative;
+      border-radius: 10px;
+      overflow: hidden;
+      background: #000;
+    }
+    .scanner-box video { width: 100%; border-radius: 10px; display: block; }
+    .scan-laser {
+      position: absolute;
+      left: 10%;
+      right: 10%;
+      height: 2.5px;
+      border-radius: 99px;
+      background: linear-gradient(90deg, transparent, #3ef0cc, #6d28f5, transparent);
+      box-shadow: 0 0 12px rgba(62, 240, 204, 0.85);
+      animation: laserSweep 2.1s ease-in-out infinite alternate;
+      pointer-events: none;
+    }
+    @keyframes laserSweep {
+      0% { top: 14%; }
+      100% { top: 84%; }
+    }
+    .scanner-corner {
+      position: absolute;
+      width: 22px;
+      height: 22px;
+      border-color: #3ef0cc;
+      border-style: solid;
+      pointer-events: none;
+    }
+    .scanner-corner.tl { top: 12px; left: 12px; border-width: 3px 0 0 3px; border-top-left-radius: 6px; }
+    .scanner-corner.tr { top: 12px; right: 12px; border-width: 3px 3px 0 0; border-top-right-radius: 6px; }
+    .scanner-corner.bl { bottom: 12px; left: 12px; border-width: 0 0 3px 3px; border-bottom-left-radius: 6px; }
+    .scanner-corner.br { bottom: 12px; right: 12px; border-width: 0 3px 3px 0; border-bottom-right-radius: 6px; }
     .scanner-box p { color: #dbeafe; font-size: 12.5px; margin: 9px 0 2px; }
 
     /* Compact colorful 3-tile highlights strip */
@@ -334,20 +470,31 @@ function buildPublicNetlifyHtml(params: {
       gap: 16px;
     }
     .highlight-card {
-      background: rgba(255, 255, 255, 0.92);
+      background: rgba(255, 255, 255, 0.94);
       border: 1px solid var(--line);
       border-radius: 18px;
       padding: 20px;
       display: flex;
       align-items: flex-start;
       gap: 14px;
+      text-align: left;
+      cursor: pointer;
+      touch-action: manipulation;
+      -webkit-tap-highlight-color: transparent;
       box-shadow: 0 14px 32px -28px rgba(11, 45, 138, 0.3);
-      transition: transform 160ms ease, border-color 160ms ease;
+      transition: transform 200ms cubic-bezier(.22, 1, .36, 1), border-color 180ms ease, box-shadow 200ms ease;
+      animation: fadeUp 620ms cubic-bezier(.22, 1, .36, 1) both;
     }
+    .highlight-card:nth-child(1) { animation-delay: 200ms; }
+    .highlight-card:nth-child(2) { animation-delay: 270ms; }
+    .highlight-card:nth-child(3) { animation-delay: 340ms; }
     .highlight-card:hover {
-      transform: translateY(-2px);
-      border-color: rgba(11, 45, 138, 0.22);
+      transform: translateY(-4px);
+      border-color: rgba(11, 45, 138, 0.28);
+      box-shadow: 0 22px 42px -28px rgba(11, 45, 138, 0.36);
     }
+    .highlight-card:active { transform: scale(0.98); }
+    .highlight-card:hover .hl-icon { transform: scale(1.08) rotate(-4deg); }
     .hl-icon {
       width: 42px;
       height: 42px;
@@ -355,6 +502,7 @@ function buildPublicNetlifyHtml(params: {
       display: grid;
       place-items: center;
       flex-shrink: 0;
+      transition: transform 220ms cubic-bezier(.22, 1, .36, 1);
     }
     .hl-icon.teal { background: rgba(15, 184, 156, 0.14); color: #0d9488; }
     .hl-icon.violet { background: rgba(109, 40, 245, 0.12); color: #6d28f5; }
@@ -415,16 +563,29 @@ function buildPublicNetlifyHtml(params: {
     .status-banner.bad { background: var(--bad-bg); border-color: var(--bad-line); }
     .status-left { display: flex; align-items: flex-start; gap: 12px; }
     .status-icon {
-      width: 36px;
-      height: 36px;
+      width: 38px;
+      height: 38px;
       border-radius: 50%;
       display: grid;
       place-items: center;
       flex-shrink: 0;
       margin-top: 1px;
+      animation: iconPop 420ms 100ms cubic-bezier(.2, 1.3, .36, 1) both;
+    }
+    @keyframes iconPop {
+      0% { transform: scale(0.5); opacity: 0; }
+      100% { transform: scale(1); opacity: 1; }
     }
     .status-banner.ok .status-icon { background: #ccfbf1; color: var(--ok-deep); }
     .status-banner.bad .status-icon { background: #ffe4e6; color: var(--bad); }
+    .check-draw path, .check-draw polyline {
+      stroke-dasharray: 28;
+      stroke-dashoffset: 28;
+      animation: drawCheck 460ms 220ms cubic-bezier(.22, 1, .36, 1) forwards;
+    }
+    @keyframes drawCheck {
+      to { stroke-dashoffset: 0; }
+    }
     .status-banner h2 {
       margin: 0;
       font-family: "Plus Jakarta Sans", sans-serif;
@@ -448,7 +609,11 @@ function buildPublicNetlifyHtml(params: {
       border: 1px solid var(--line);
       border-radius: 12px;
       padding: 12px 14px;
+      transition: border-color 150ms ease, background 150ms ease, transform 140ms ease;
     }
+    .fact.copyable { cursor: pointer; touch-action: manipulation; }
+    .fact.copyable:hover { border-color: rgba(11, 45, 138, 0.34); background: #eef4ff; }
+    .fact.copyable:active { transform: scale(0.98); }
     .fact dt {
       font-size: 11px;
       font-weight: 700;
@@ -456,7 +621,12 @@ function buildPublicNetlifyHtml(params: {
       text-transform: uppercase;
       letter-spacing: 0.05em;
       margin-bottom: 3px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
     }
+    .fact-hint { font-size: 10px; font-weight: 600; color: var(--mgt-teal-dark); text-transform: none; letter-spacing: 0; }
     .fact dd {
       margin: 0;
       font-weight: 700;
@@ -467,11 +637,35 @@ function buildPublicNetlifyHtml(params: {
     }
 
     .canvas-stage {
+      position: relative;
       margin-top: 20px;
       background: linear-gradient(145deg, #f1f5fb 0%, #f5f3ff 100%);
       border: 1px solid var(--line);
       border-radius: 14px;
-      padding: 16px;
+      padding: 14px;
+      cursor: zoom-in;
+      transition: border-color 180ms ease, box-shadow 180ms ease;
+    }
+    .canvas-stage:hover {
+      border-color: rgba(11, 45, 138, 0.28);
+      box-shadow: 0 18px 34px -22px rgba(7, 27, 82, 0.3);
+    }
+    .zoom-hint {
+      position: absolute;
+      right: 22px;
+      bottom: 22px;
+      background: rgba(7, 27, 82, 0.8);
+      color: #fff;
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 8px;
+      backdrop-filter: blur(6px);
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      pointer-events: none;
+      opacity: 0.9;
     }
     canvas {
       display: block;
@@ -495,33 +689,115 @@ function buildPublicNetlifyHtml(params: {
     .action-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
     .timestamp { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; font-weight: 500; }
 
-    /* Loading state */
+    /* Interactive animated loading card */
     .loading-card {
       margin-top: 30px;
-      padding: 30px 24px;
+      padding: 32px 24px;
       background: var(--surface);
       border: 1px solid rgba(11, 45, 138, 0.12);
-      border-radius: 18px;
+      border-radius: 20px;
       text-align: center;
-      font-size: 14.5px;
-      font-weight: 600;
-      color: var(--ink);
       display: flex;
+      flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 12px;
+      gap: 14px;
       box-shadow: 0 20px 44px -30px rgba(11, 45, 138, 0.28);
+      animation: panelRise 260ms cubic-bezier(.22, 1, .36, 1) both;
+    }
+    .loading-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+    .loading-bar {
+      width: min(260px, 80%);
+      height: 5px;
+      border-radius: 99px;
+      background: #e8eef8;
+      overflow: hidden;
+      position: relative;
+    }
+    .loading-bar::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      width: 45%;
+      border-radius: 99px;
+      background: linear-gradient(90deg, #0fb89c, #0b2d8a, #6d28f5);
+      animation: barSlide 1.15s ease-in-out infinite;
+    }
+    @keyframes barSlide {
+      0% { transform: translateX(-110%); }
+      100% { transform: translateX(250%); }
     }
     .spinner {
-      width: 18px;
-      height: 18px;
+      width: 22px;
+      height: 22px;
       border-radius: 50%;
-      border: 2.5px solid rgba(11, 45, 138, 0.16);
+      border: 2.5px solid rgba(11, 45, 138, 0.14);
       border-top-color: #0fb89c;
       border-right-color: #6d28f5;
       animation: spin 0.7s linear infinite;
     }
     @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* Celebratory confetti particles */
+    .confetti-layer {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      overflow: hidden;
+      z-index: 80;
+    }
+    .confetti-piece {
+      position: absolute;
+      width: 8px;
+      height: 12px;
+      border-radius: 2px;
+      opacity: 0;
+      animation: confettiFall var(--dur, 1.5s) cubic-bezier(.15, .6, .35, 1) forwards;
+    }
+    @keyframes confettiFall {
+      0% { transform: translate3d(0, 0, 0) rotate(0deg) scale(1); opacity: 1; }
+      100% { transform: translate3d(var(--dx, 0px), var(--dy, 260px), 0) rotate(var(--rot, 420deg)) scale(0.75); opacity: 0; }
+    }
+
+    /* Full-screen Certificate Lightbox */
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 70;
+      background: rgba(7, 27, 82, 0.88);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      gap: 14px;
+    }
+    .lightbox.open { display: flex; animation: fadeIn 200ms ease both; }
+    @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+    .lightbox img {
+      max-width: 100%;
+      max-height: 76vh;
+      border-radius: 10px;
+      background: #fff;
+      box-shadow: 0 28px 80px rgba(0, 0, 0, 0.5);
+      touch-action: pinch-zoom;
+    }
+    .lightbox-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
 
     /* Deep royal-navy brand footer */
     .footer {
@@ -592,34 +868,43 @@ function buildPublicNetlifyHtml(params: {
       height: 3px;
       background: linear-gradient(90deg, #0fb89c 0%, #0b2d8a 50%, #6d28f5 100%);
     }
-    .share-toast.show { display: flex; }
+    .share-toast.show {
+      display: flex;
+      animation: toastSlide 360ms cubic-bezier(.2, 1.25, .36, 1) both;
+    }
+    @keyframes toastSlide {
+      from { opacity: 0; transform: translate3d(0, 22px, 0) scale(0.95); }
+      to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+    }
     .share-toast h4 { margin: 0 0 2px; font-family: "Plus Jakarta Sans", sans-serif; font-size: 14px; font-weight: 700; color: var(--ink); }
     .share-toast p { margin: 0 0 10px; font-size: 12.5px; color: var(--muted); }
     .toast-close {
       background: transparent;
       border: 0;
       color: #94a3b8;
-      font-size: 18px;
+      font-size: 20px;
       line-height: 1;
       cursor: pointer;
-      padding: 2px;
+      padding: 4px;
       flex-shrink: 0;
+      touch-action: manipulation;
     }
     .toast-close:hover { color: var(--ink); }
 
-    /* LinkedIn Share Modal */
+    /* LinkedIn Share Modal (becomes native-feel bottom sheet on mobile) */
     .modal-backdrop {
       position: fixed;
       inset: 0;
       z-index: 60;
       background: rgba(7, 27, 82, 0.56);
       backdrop-filter: blur(5px);
+      -webkit-backdrop-filter: blur(5px);
       display: none;
       align-items: center;
       justify-content: center;
       padding: 16px;
     }
-    .modal-backdrop.open { display: flex; }
+    .modal-backdrop.open { display: flex; animation: fadeIn 180ms ease both; }
     .modal {
       width: 100%;
       max-width: 520px;
@@ -630,6 +915,11 @@ function buildPublicNetlifyHtml(params: {
       padding: 0 24px 24px;
       box-shadow: 0 32px 76px -22px rgba(7, 27, 82, 0.5);
       position: relative;
+      animation: modalPop 280ms cubic-bezier(.2, 1.18, .36, 1) both;
+    }
+    @keyframes modalPop {
+      from { opacity: 0; transform: translate3d(0, 18px, 0) scale(0.96); }
+      to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
     }
     .modal::before {
       content: "";
@@ -721,16 +1011,77 @@ function buildPublicNetlifyHtml(params: {
       .highlights { grid-template-columns: 1fr; gap: 12px; margin-top: 32px; }
     }
     @media (max-width: 640px) {
+      .container { padding: 0 14px; }
+      .topbar-inner { height: 60px; }
       .contact-link { display: none; }
       .brand-logo img { height: 34px; }
-      main { padding: 36px 0 42px; }
-      .hero-sub { font-size: 14.5px; margin-bottom: 22px; }
-      .result-panel { padding: 0 16px 18px; }
-      .result-panel::before { margin: 0 -16px 16px; }
+      main { padding: 28px 0 36px; }
+      .hero-sub { font-size: 14.5px; margin-bottom: 20px; }
+      .lookup-card { border-radius: 16px; padding: 10px; }
+      .lookup-form { flex-direction: column; align-items: stretch; gap: 8px; }
+      .input-wrap {
+        min-width: 0;
+        width: 100%;
+        background: #f8faff;
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 0 8px 0 12px;
+      }
+      .lookup-form input { font-size: 16px; padding: 13px 4px 13px 0; }
+      .lookup-form .btn { width: 100%; min-height: 48px; font-size: 14.5px; }
+      .trust-row { gap: 6px 10px; font-size: 12px; }
+      .highlight-card { padding: 16px; border-radius: 15px; }
+      .result-panel { padding: 0 14px 18px; border-radius: 16px; }
+      .result-panel::before { margin: 0 -14px 16px; }
+      .status-banner { padding: 14px; }
+      .status-banner h2 { font-size: 16px; }
+      .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin-top: 14px; }
+      .fact { padding: 10px 11px; }
+      .fact.span-2 { grid-column: span 2; }
+      .canvas-stage { padding: 10px; margin-top: 16px; }
+      .zoom-hint { right: 16px; bottom: 16px; font-size: 11px; padding: 4px 8px; }
+      .action-bar { flex-direction: column; align-items: stretch; gap: 10px; margin-top: 16px; }
+      .action-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%; }
+      .action-buttons .btn.linkedin { grid-column: span 2; }
+      .action-buttons .btn { width: 100%; padding: 11px 10px; font-size: 13px; }
+      .timestamp { text-align: center; }
+      .modal-backdrop { align-items: flex-end; padding: 0; }
+      .modal {
+        max-width: none;
+        border-radius: 22px 22px 0 0;
+        padding: 0 18px calc(18px + env(safe-area-inset-bottom, 0px));
+        animation: sheetUp 300ms cubic-bezier(.22, 1, .36, 1) both;
+        max-height: 90vh;
+        overflow-y: auto;
+      }
+      @keyframes sheetUp {
+        from { opacity: 0; transform: translateY(100%); }
+        to { opacity: 1; transform: translateY(0); }
+      }
+      .modal::before { margin: 0 -18px 16px; }
+      .post-box { font-size: 16px; min-height: 128px; }
       .modal-actions { grid-template-columns: 1fr; }
-      .share-toast { left: 16px; right: 16px; max-width: none; }
+      .share-toast {
+        left: 14px;
+        right: 14px;
+        bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+        max-width: none;
+      }
+      .footer { padding: 24px 0 calc(24px + env(safe-area-inset-bottom, 0px)); }
       .footer-inner { justify-content: center; text-align: center; }
       .footer-brand { justify-content: center; }
+    }
+    @media (max-width: 420px) {
+      .safety-label-long { display: none; }
+      .safety-label-short { display: inline; }
+    }
+    .safety-label-short { display: none; }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+      }
     }
     @media print {
       body * { visibility: hidden !important; }
@@ -749,7 +1100,8 @@ function buildPublicNetlifyHtml(params: {
       <div class="topbar-right">
         <span class="safety-tag">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
-          Tamper-proof registry
+          <span class="safety-label-long">Tamper-proof registry</span>
+          <span class="safety-label-short">Verified</span>
         </span>
         <a href="mailto:${contactEmail}" class="contact-link">${contactEmail}</a>
       </div>
@@ -757,19 +1109,27 @@ function buildPublicNetlifyHtml(params: {
   </header>
 
   <main id="verify">
-    <div class="hero-backdrop" aria-hidden="true"></div>
+    <div class="hero-backdrop" aria-hidden="true">
+      <div class="aurora-orb teal"></div>
+      <div class="aurora-orb violet"></div>
+      <div class="aurora-orb rose"></div>
+    </div>
     <div class="container hero-inner">
       <section class="verify-shell">
         <h1>Verify a <span class="title-accent">Certificate</span></h1>
         <p class="hero-sub">Instant authenticity check for ${org} credentials issued to learners and graduates.</p>
-        <div class="lookup-card">
+        <div class="lookup-card" id="lookup-card">
           <form class="lookup-form" id="lookup-form">
             <div class="input-wrap">
               <svg class="input-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-              <input id="q" type="text" placeholder="Enter Certificate ID or scan QR" autocomplete="off" />
+              <input id="q" type="text" inputmode="text" enterkeyhint="search" autocapitalize="characters" spellcheck="false" placeholder="Enter Certificate ID or scan QR" autocomplete="off" />
+              <button type="button" class="clear-btn" id="clear-btn" aria-label="Clear input">&times;</button>
             </div>
-            <button class="btn" type="submit">Verify</button>
-            <button class="btn secondary" type="button" id="scan-btn" style="display:none;">Scan QR</button>
+            <button class="btn" type="submit" id="verify-btn">Verify</button>
+            <button class="btn secondary" type="button" id="scan-btn" style="display:none;">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><rect x="7" y="7" width="4" height="4"/><rect x="13" y="7" width="4" height="4"/><rect x="7" y="13" width="4" height="4"/><path d="M13 13h4v4h-4"/></svg>
+              Scan QR
+            </button>
           </form>
         </div>
         <div class="trust-row">
@@ -783,7 +1143,14 @@ function buildPublicNetlifyHtml(params: {
           <span class="trust-item">Instant PDF &amp; LinkedIn share</span>
         </div>
         <div class="scanner-box" id="scanner-box">
-          <video id="scanner-video" autoplay playsinline></video>
+          <div class="scanner-frame">
+            <video id="scanner-video" autoplay playsinline muted></video>
+            <div class="scan-laser" aria-hidden="true"></div>
+            <span class="scanner-corner tl" aria-hidden="true"></span>
+            <span class="scanner-corner tr" aria-hidden="true"></span>
+            <span class="scanner-corner bl" aria-hidden="true"></span>
+            <span class="scanner-corner br" aria-hidden="true"></span>
+          </div>
           <p id="scanner-status">Point your camera at the certificate QR code...</p>
         </div>
       </section>
@@ -881,6 +1248,16 @@ function buildPublicNetlifyHtml(params: {
       </div>
     </div>
   </div>
+
+  <!-- Full-screen Certificate Lightbox -->
+  <div class="lightbox" id="cert-lightbox" role="dialog" aria-modal="true" aria-label="Certificate full preview">
+    <img id="lightbox-img" alt="Verified certificate preview" />
+    <div class="lightbox-bar">
+      <button type="button" class="btn sm" id="lightbox-dl-pdf" style="display:none;">Download PDF</button>
+      <button type="button" class="btn secondary sm" id="lightbox-close">Close Preview</button>
+    </div>
+  </div>
+  <div class="confetti-layer" id="confetti-layer" aria-hidden="true"></div>
 
   <script src="./vendor/nacl-fast.min.js"></script>
   <script src="./vendor/jspdf.umd.min.js"></script>
@@ -1239,6 +1616,84 @@ function buildPublicNetlifyHtml(params: {
         if (toastClose) toastClose.onclick = hideShareToast;
       })();
 
+      function fireConfetti() {
+        try {
+          if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+          var layer = $('#confetti-layer');
+          if (!layer) return;
+          layer.innerHTML = '';
+          var colors = ['#0fb89c', '#0b2d8a', '#6d28f5', '#e8489c', '#f59e0b', '#3ef0cc'];
+          var cx = Math.round(window.innerWidth * 0.5);
+          var startY = Math.min(260, Math.round(window.innerHeight * 0.34));
+          for (var i = 0; i < 34; i++) {
+            var p = document.createElement('span');
+            p.className = 'confetti-piece';
+            var angle = (Math.random() - 0.5) * 2.4;
+            var dist = 120 + Math.random() * 220;
+            var dx = Math.round(Math.sin(angle) * dist);
+            var dy = Math.round(140 + Math.random() * 260);
+            p.style.left = (cx + (Math.random() - 0.5) * 140) + 'px';
+            p.style.top = startY + 'px';
+            p.style.background = colors[i % colors.length];
+            p.style.setProperty('--dx', dx + 'px');
+            p.style.setProperty('--dy', dy + 'px');
+            p.style.setProperty('--rot', Math.round((Math.random() - 0.5) * 900) + 'deg');
+            p.style.setProperty('--dur', (1.1 + Math.random() * 0.7).toFixed(2) + 's');
+            p.style.animationDelay = (Math.random() * 140).toFixed(0) + 'ms';
+            layer.appendChild(p);
+          }
+          setTimeout(function () { if (layer) layer.innerHTML = ''; }, 2100);
+        } catch (err) {}
+      }
+
+      function openLightbox(dataUrl, dlFn) {
+        var lb = $('#cert-lightbox'), img = $('#lightbox-img'), dl = $('#lightbox-dl-pdf');
+        if (!lb || !img) return;
+        img.src = dataUrl;
+        if (dl && dlFn && CFG.allowDownloads) {
+          dl.style.display = 'inline-flex';
+          dl.onclick = dlFn;
+        } else if (dl) {
+          dl.style.display = 'none';
+        }
+        lb.classList.add('open');
+      }
+      function closeLightbox() {
+        var lb = $('#cert-lightbox');
+        if (lb) lb.classList.remove('open');
+      }
+      (function wireLightboxAndUX() {
+        var lb = $('#cert-lightbox'), lbc = $('#lightbox-close');
+        if (lbc) lbc.onclick = closeLightbox;
+        if (lb) lb.onclick = function (e) { if (e.target === lb) closeLightbox(); };
+        document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeLightbox(); });
+        var q = $('#q'), clr = $('#clear-btn'), card = $('#lookup-card');
+        if (q && clr) {
+          var syncClear = function () { clr.classList.toggle('show', !!q.value.trim()); };
+          q.addEventListener('input', syncClear);
+          clr.onclick = function () {
+            q.value = '';
+            syncClear();
+            q.focus();
+          };
+          syncClear();
+        }
+        var hlCards = document.querySelectorAll('.highlight-card');
+        hlCards.forEach(function (hc) {
+          hc.onclick = function () {
+            if (q) {
+              q.focus();
+              q.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+            if (card) {
+              card.classList.remove('pulse');
+              void card.offsetWidth;
+              card.classList.add('pulse');
+            }
+          };
+        });
+      })();
+
       async function showResult(ok, title, desc, metaRows, tpl, certRow, qrUrl, cid, liveLabel) {
         hideShareToast();
         var hlStrip = $('#highlights-strip');
@@ -1247,15 +1702,24 @@ function buildPublicNetlifyHtml(params: {
         var panel = document.createElement('div'); panel.className = 'result-panel';
         var st = document.createElement('div'); st.className = 'status-banner ' + (ok ? 'ok' : 'bad');
         var iconSvg = ok
-          ? '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>'
-          : '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>';
+          ? '<svg class="check-draw" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>'
+          : '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>';
         st.innerHTML = '<div class="status-left"><div class="status-icon">' + iconSvg + '</div><div><h2>' + escapeText(title) + '</h2><p>' + escapeText(desc) + '</p></div></div>';
         panel.appendChild(st);
         if (metaRows && metaRows.length) {
           var dl = document.createElement('dl'); dl.className = 'facts';
           metaRows.forEach(function (m) {
-            var d = document.createElement('div'); d.className = 'fact';
-            d.innerHTML = '<dt>' + escapeText(m[0]) + '</dt><dd>' + escapeText(m[1]) + '</dd>';
+            var isId = String(m[0] || '').toLowerCase().indexOf('id') !== -1;
+            var d = document.createElement('div');
+            d.className = 'fact' + (isId ? ' span-2 copyable' : '');
+            d.innerHTML = '<dt>' + escapeText(m[0]) + (isId ? '<span class="fact-hint">Tap to copy</span>' : '') + '</dt><dd>' + escapeText(m[1]) + '</dd>';
+            if (isId) {
+              d.onclick = function () {
+                if (navigator.clipboard) navigator.clipboard.writeText(String(m[1] || '')).catch(function () {});
+                var h = d.querySelector('.fact-hint');
+                if (h) { h.textContent = 'Copied!'; setTimeout(function () { h.textContent = 'Tap to copy'; }, 1400); }
+              };
+            }
             dl.appendChild(d);
           });
           panel.appendChild(dl);
@@ -1264,7 +1728,9 @@ function buildPublicNetlifyHtml(params: {
         if (ok && tpl && certRow) {
           var cw = document.createElement('div'); cw.className = 'canvas-stage';
           var cv = document.createElement('canvas'); cv.id = 'cert-cv';
-          cw.appendChild(cv); panel.appendChild(cw);
+          var zh = document.createElement('span'); zh.className = 'zoom-hint';
+          zh.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg> Tap to zoom';
+          cw.appendChild(cv); cw.appendChild(zh); panel.appendChild(cw);
 
           var doDownloadPdf = function () {
             var J = window.jspdf.jsPDF;
@@ -1314,9 +1780,18 @@ function buildPublicNetlifyHtml(params: {
           bar.appendChild(acts); bar.appendChild(ts);
           panel.appendChild(bar);
 
+          // Wire tap-to-zoom lightbox on certificate preview
+          cw.onclick = function () {
+            try { openLightbox(cv.toDataURL('image/png'), doDownloadPdf); } catch (e) {}
+          };
+
           // Append verified banner & details IMMEDIATELY before canvas paints
           box.appendChild(panel);
           $('#checked-at').textContent = 'Last checked ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          fireConfetti();
+          if (window.innerWidth <= 720) {
+            setTimeout(function () { box.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 80);
+          }
 
           renderCert(cv, tpl, certRow, qrUrl).catch(function () {});
 
@@ -1324,7 +1799,7 @@ function buildPublicNetlifyHtml(params: {
             if (activeShareCtx && activeShareCtx.cid === cid && !$('#li-modal').classList.contains('open')) {
               $('#share-toast').classList.add('show');
             }
-          }, 600);
+          }, 700);
           return;
         }
         box.appendChild(panel);
@@ -1335,9 +1810,14 @@ function buildPublicNetlifyHtml(params: {
       async function runVerify(rawInput) {
         var inp = String(rawInput || '').trim(); if (!inp) return;
         var mySeq = ++currentVerifySeq;
+        var clr = $('#clear-btn'); if (clr) clr.classList.add('show');
         var hlStrip = $('#highlights-strip');
         if (hlStrip) hlStrip.style.display = 'none';
-        $('#result').innerHTML = '<div class="loading-card"><span class="spinner" aria-hidden="true"></span>Verifying credential...</div>';
+        var resEl = $('#result');
+        resEl.innerHTML = '<div class="loading-card"><div class="loading-row"><span class="spinner" aria-hidden="true"></span><span>Verifying credential...</span></div><div class="loading-bar" aria-hidden="true"></div></div>';
+        if (window.innerWidth <= 720) {
+          setTimeout(function () { resEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }, 60);
+        }
         hideShareToast();
         var tokenMatch = inp.match(/#p=([A-Za-z0-9\\-_]+\\.[A-Za-z0-9\\-_]+)/) || inp.match(/([A-Za-z0-9\\-_]{16,}\\.[A-Za-z0-9\\-_]{40,})/);
         var templatesPromise = loadTemplates();
@@ -1438,7 +1918,7 @@ function buildPublicNetlifyHtml(params: {
 
       if ('BarcodeDetector' in window && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
         var scanBtn = $('#scan-btn');
-        scanBtn.style.display = 'inline-block';
+        scanBtn.style.display = 'inline-flex';
         scanBtn.onclick = async function () {
           var box = $('#scanner-box'), vid = $('#scanner-video');
           if (stream) {

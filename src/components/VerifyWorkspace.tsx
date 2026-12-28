@@ -200,19 +200,19 @@ export const VerifyWorkspace: React.FC<VerifyWorkspaceProps> = ({
               e.preventDefault();
               runVerification(queryInput);
             }}
-            className="max-w-2xl mx-auto flex flex-wrap gap-2 p-2 bg-white border border-slate-200 rounded-2xl shadow-[0_18px_38px_-26px_rgba(11,45,138,0.32)]"
+            className="max-w-2xl mx-auto flex flex-col sm:flex-row sm:flex-wrap gap-2 p-2 bg-white border border-slate-200 rounded-2xl shadow-[0_18px_38px_-26px_rgba(11,45,138,0.32)] transition-shadow focus-within:ring-4 focus-within:ring-[#0fb89c]/15 focus-within:border-[#6d28f5]/40"
           >
             <input
               type="text"
               value={queryInput}
               onChange={(e) => setQueryInput(e.target.value)}
               placeholder="Enter Certificate ID (e.g. MGT-2026-0001-K7Q2M9) or scan URL..."
-              className="flex-1 min-w-[240px] px-3.5 py-2.5 bg-transparent rounded-xl font-mono text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:outline-none"
+              className="flex-1 min-w-0 sm:min-w-[240px] px-3.5 py-3 sm:py-2.5 bg-slate-50/70 sm:bg-transparent border border-slate-200 sm:border-0 rounded-xl font-mono text-base sm:text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:outline-none"
             />
             <button
               type="submit"
               disabled={busy}
-              className="px-5 py-2.5 rounded-xl mgt-brand-btn text-white text-xs font-semibold disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+              className="px-5 py-3 sm:py-2.5 rounded-xl mgt-brand-btn text-white text-sm sm:text-xs font-semibold disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer transition-transform active:scale-[0.97]"
             >
               {busy ? 'Checking...' : 'Verify Credential'}
             </button>
@@ -220,7 +220,7 @@ export const VerifyWorkspace: React.FC<VerifyWorkspaceProps> = ({
               type="button"
               onClick={simulateTamper}
               disabled={!signedRecords.length}
-              className="px-3.5 py-2.5 rounded-xl border border-rose-200 text-rose-700 bg-rose-50/70 text-xs font-semibold hover:bg-rose-50 disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
+              className="px-3.5 py-3 sm:py-2.5 rounded-xl border border-rose-200 text-rose-700 bg-rose-50/70 text-sm sm:text-xs font-semibold hover:bg-rose-50 disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer transition-transform active:scale-[0.97]"
             >
               Simulate Tamper
             </button>
