@@ -261,10 +261,24 @@ export const GoogleSheetEditor: React.FC<GoogleSheetEditorProps> = ({
           defaultIssuedAt,
         }),
       });
-      const data = await res.json();
+      const rawText = await res.text();
+      let data: {
+        ok?: boolean;
+        error?: string;
+        updated?: number;
+        added?: number;
+        deleted?: number;
+        syncedRecordsCount?: number;
+      } = {};
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        throw new Error(`Google Sheet returned an unexpected response (HTTP ${res.status}).`);
+      }
       if (!res.ok || !data.ok) {
         throw new Error(data.error || 'Could not save edits to Google Sheet.');
       }
+      setDeletedRowNumbers([]);
       await pullTabRows(selectedTab);
       await onSyncedToVault();
       setStatusMsg(

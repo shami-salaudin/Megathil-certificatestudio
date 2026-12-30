@@ -380,12 +380,12 @@ function StudioShell() {
               }
             }}
             onDeleteBatch={async (batch) => {
-              if (!authToken) return;
+              if (!authToken) return false;
               const res = await fetch(`/api/batches/${encodeURIComponent(batch.id)}`, {
                 method: 'DELETE',
                 headers: { Authorization: `Bearer ${authToken}` },
               });
-              if (!res.ok) return;
+              if (!res.ok) return false;
               setBatches((prev) => {
                 const next = prev.filter((b) => b.id !== batch.id);
                 if (activeBatchId === batch.id) {
@@ -393,6 +393,7 @@ function StudioShell() {
                 }
                 return next;
               });
+              return true;
             }}
             onInspectInVerify={
               user.role === 'admin'

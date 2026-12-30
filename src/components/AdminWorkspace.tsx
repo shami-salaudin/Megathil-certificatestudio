@@ -73,6 +73,8 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [testLmsResult, setTestLmsResult] = useState<string | null>(null);
 
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [feedbackTone, setFeedbackTone] = useState<'info' | 'success' | 'warning' | 'error'>('info');
+  const [activeBatchActionId, setActiveBatchActionId] = useState<string | null>(null);
   const [duplicateWarning, setDuplicateWarning] = useState<{
     batchId: string;
     count: number;
@@ -81,6 +83,11 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [busy, setBusy] = useState(false);
   const [copiedGs, setCopiedGs] = useState(false);
   const [confirmDeleteBatchId, setConfirmDeleteBatchId] = useState<string | null>(null);
+
+  const showNotice = (msg: string, tone: 'info' | 'success' | 'warning' | 'error' = 'info') => {
+    setFeedback(msg);
+    setFeedbackTone(tone);
+  };
 
   // Key Vault Failsafe: Archived keys, snapshots, encrypted backup/restore, locked rotate
   const [snapshots, setSnapshots] = useState<VaultSnapshotMeta[]>([]);
@@ -178,12 +185,20 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
         method: 'POST',
         headers: { Authorization: `Bearer ${authToken}` },
       });
-      const data = await res.json();
-      if (data.ok) {
-        setFeedback(`Google Sheet connected. ${data.count ?? 0} certificates logged.`);
-      } else {
-        setFeedback(data.error || 'Could not reach Google Sheet.');
+      const raw = await res.text();
+      let data: { ok?: boolean; count?: number; error?: string } = {};
+      try {
+        data = JSON.parse(raw);
+      } catch {
+        throw new Error(`Unexpected response from server (HTTP ${res.status}).`);
       }
+      if (res.ok && data.ok) {
+        showNotice(`Google Sheet connected. ${data.count ?? 0} certificates logged.`, 'success');
+      } else {
+        showNotice(data.error || `Could not reach Google Sheet (HTTP ${res.status}).`, 'error');
+      }
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : 'Could not reach Google Sheet.', 'error');
     } finally {
       setBusy(false);
     }
@@ -218,10 +233,11 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
   const handlePublishBatch = async (batchId: string, overwrite = false) => {
     setBusy(true);
+    setActiveBatchActionId(batchId);
     setFeedback(null);
     setDuplicateWarning(null);
     try {
-      const res = await fetch(`/api/admin/batches/${batchId}/publish-sheet`, {
+      const res = await fetch(`/api/admin/batches/${encodeURIComponent(batchId)}/publish-sheet`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -229,51 +245,83 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
         },
         body: JSON.stringify({ overwrite }),
       });
-      const data = await res.json();
-      if (data.ok) {
-        setFeedback(
-          `Synced to Google Sheet (${data.added ?? 0} added, ${data.updated ?? 0} updated, ${data.unchanged ?? 0} unchanged).`
+      const raw = await res.text();
+      let data: {
+        ok?: boolean;
+        added?: number;
+        updated?: number;
+        unchanged?: number;
+        duplicateCount?: number;
+        duplicates?: string[];
+        error?: string;
+      } = {};
+      try {
+        data = JSON.parse(raw);
+      } catch {
+        throw new Error(`Google Sheet sync returned an unexpected response (HTTP ${res.status}).`);
+      }
+      if (res.ok && data.ok) {
+        showNotice(
+          `Synced to Google Sheet (${data.added ?? 0} added, ${data.updated ?? 0} updated, ${data.unchanged ?? 0} unchanged).`,
+          'success'
         );
         await onRefreshAll();
-      } else if (data.duplicateCount > 0) {
+      } else if (data.duplicateCount && data.duplicateCount > 0) {
         setDuplicateWarning({
           batchId,
           count: data.duplicateCount,
           sample: Array.isArray(data.duplicates) ? data.duplicates : [],
         });
-        setFeedback(
-          `Stopped before overwriting ${data.duplicateCount} existing Certificate ID(s) with changed data.`
+        showNotice(
+          `Stopped before overwriting ${data.duplicateCount} existing Certificate ID(s) with changed data. Click "Confirm Overwrite in Sheet" to update them.`,
+          'warning'
         );
       } else {
-        setFeedback(data.error || 'Publish failed.');
+        showNotice(data.error || `Google Sheet sync failed (HTTP ${res.status}).`, 'error');
       }
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : 'Google Sheet sync failed.', 'error');
     } finally {
       setBusy(false);
+      setActiveBatchActionId(null);
     }
   };
 
-  const handleDeleteBatch = async (batch: BatchSummary) => {
+  const handleDeleteBatch = async (batch: BatchSummary, deleteFromSheet = false) => {
     setBusy(true);
+    setActiveBatchActionId(batch.id);
     setFeedback(null);
     try {
-      const res = await fetch(`/api/batches/${encodeURIComponent(batch.id)}`, {
+      const qs = deleteFromSheet ? '?deleteFromSheet=true' : '';
+      const res = await fetch(`/api/batches/${encodeURIComponent(batch.id)}${qs}`, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${authToken}` },
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || 'Could not cancel batch.');
+      const raw = await res.text();
+      let data: { ok?: boolean; sheetDeleted?: number; error?: string } = {};
+      try {
+        data = JSON.parse(raw);
+      } catch {
+        // non-JSON response
+      }
+      if (!res.ok) throw new Error(data.error || `Could not remove batch (HTTP ${res.status}).`);
       setConfirmDeleteBatchId(null);
       if (duplicateWarning?.batchId === batch.id) setDuplicateWarning(null);
+      await loadAdminData();
       await onRefreshAll();
-      setFeedback(
-        batch.syncedToSheet
-          ? `Removed "${batch.title}" from the studio queue. Existing records in Google Sheet are unchanged.`
-          : `Cancelled and removed pending batch "${batch.title}".`
+      showNotice(
+        deleteFromSheet
+          ? `Removed "${batch.title}" and deleted ${data.sheetDeleted ?? 0} row(s) from Google Sheet (auto-snapshot saved first).`
+          : batch.syncedToSheet
+            ? `Removed "${batch.title}" from the Studio queue. Existing records in Google Sheet are unchanged.`
+            : `Cancelled and removed pending batch "${batch.title}".`,
+        'success'
       );
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'Could not remove batch.');
+      showNotice(err instanceof Error ? err.message : 'Could not remove batch.', 'error');
     } finally {
       setBusy(false);
+      setActiveBatchActionId(null);
     }
   };
 
@@ -733,9 +781,27 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
         </div>
 
         {feedback && (
-          <span className="text-xs font-medium text-indigo-800 bg-indigo-50 px-3 py-1.5 rounded-lg">
-            {feedback}
-          </span>
+          <div
+            className={`w-full flex items-start justify-between gap-3 text-xs font-medium px-3.5 py-2.5 rounded-lg border ${
+              feedbackTone === 'error'
+                ? 'bg-red-50 text-red-800 border-red-200'
+                : feedbackTone === 'warning'
+                  ? 'bg-amber-50 text-amber-900 border-amber-200'
+                  : feedbackTone === 'success'
+                    ? 'bg-teal-50 text-teal-900 border-teal-200'
+                    : 'bg-indigo-50 text-indigo-800 border-indigo-200'
+            }`}
+          >
+            <span className="leading-relaxed">{feedback}</span>
+            <button
+              type="button"
+              onClick={() => setFeedback(null)}
+              className="shrink-0 opacity-70 hover:opacity-100 cursor-pointer"
+              aria-label="Dismiss notice"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         )}
       </div>
 
@@ -917,25 +983,47 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                           <div className="min-w-0">
                             <div className="font-semibold text-slate-900 truncate">{b.title}</div>
                             <div className="text-slate-500">
-                              By {b.createdByName} · {b.count} certs ·{' '}
-                              {b.syncedToSheet ? 'Synced to Sheet' : 'Pending upload'}
+                              By {b.createdByName} · <span className="tabular-nums">{b.count}</span> certs ·{' '}
+                              <span
+                                className={
+                                  b.syncedToSheet
+                                    ? 'text-[#0d9488] font-medium'
+                                    : 'text-amber-700 font-medium'
+                                }
+                              >
+                                {b.syncedToSheet ? 'Synced to Sheet' : 'Pending Admin approval'}
+                              </span>
                             </div>
                           </div>
                           {confirming ? (
-                            <div className="flex items-center gap-1.5 shrink-0">
+                            <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
                               <button
                                 type="button"
-                                onClick={() => handleDeleteBatch(b)}
+                                onClick={() => handleDeleteBatch(b, false)}
                                 disabled={busy}
-                                className="px-2.5 py-1.5 rounded-lg bg-red-600 text-white font-semibold hover:bg-red-700 whitespace-nowrap disabled:opacity-50"
+                                className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-800 font-semibold hover:bg-slate-50 whitespace-nowrap disabled:opacity-50 cursor-pointer"
                               >
-                                {b.syncedToSheet ? 'Remove' : 'Cancel Batch'}
+                                {activeBatchActionId === b.id
+                                  ? 'Working...'
+                                  : b.syncedToSheet
+                                    ? 'Queue Only'
+                                    : 'Cancel Batch'}
                               </button>
+                              {b.syncedToSheet && config?.sheetUrlConfigured && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteBatch(b, true)}
+                                  disabled={busy}
+                                  className="px-2.5 py-1.5 rounded-lg bg-red-600 text-white font-semibold hover:bg-red-700 whitespace-nowrap disabled:opacity-50 cursor-pointer"
+                                >
+                                  {activeBatchActionId === b.id ? 'Deleting...' : 'Delete in Sheet'}
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => setConfirmDeleteBatchId(null)}
                                 disabled={busy}
-                                className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                                className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
                               >
                                 Keep
                               </button>
@@ -946,17 +1034,21 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                 type="button"
                                 onClick={() => handlePublishBatch(b.id, false)}
                                 disabled={busy}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-700 whitespace-nowrap disabled:opacity-50"
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-700 whitespace-nowrap disabled:opacity-50 cursor-pointer"
                               >
                                 <CloudUpload className="w-3.5 h-3.5" />
-                                {b.syncedToSheet ? 'Re-sync' : 'Push to Sheet'}
+                                {activeBatchActionId === b.id
+                                  ? 'Syncing...'
+                                  : b.syncedToSheet
+                                    ? 'Re-sync'
+                                    : 'Approve & Push'}
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setConfirmDeleteBatchId(b.id)}
                                 disabled={busy}
-                                title={b.syncedToSheet ? 'Remove from studio queue' : 'Cancel pending batch'}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:text-red-600 hover:border-red-200 hover:bg-red-50 whitespace-nowrap disabled:opacity-50"
+                                title={b.syncedToSheet ? 'Remove from queue or delete from Google Sheet' : 'Cancel pending batch'}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:text-red-600 hover:border-red-200 hover:bg-red-50 whitespace-nowrap disabled:opacity-50 cursor-pointer"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                                 <span>{b.syncedToSheet ? 'Remove' : 'Cancel'}</span>

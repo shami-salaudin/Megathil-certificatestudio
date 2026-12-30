@@ -976,6 +976,22 @@ async function pushTemplateToGoogleSheet(
   return resp.json();
 }
 
+async function parseAppsScriptJson<T extends { ok?: boolean; error?: string }>(
+  resp: Response,
+  fallbackError: string
+): Promise<T> {
+  const raw = await resp.text();
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    const looksHtml = /^\s*</.test(raw);
+    const error = looksHtml
+      ? `Google Apps Script returned an HTML error page (HTTP ${resp.status}). Verify the Web App URL ends in /exec, access is set to "Anyone", and the Admin Key matches.`
+      : `${fallbackError} (HTTP ${resp.status})`;
+    return { ok: false, error } as T;
+  }
+}
+
 async function pushToGoogleSheet(
   vault: VaultData,
   records: StoredRecord[],
@@ -1034,7 +1050,7 @@ async function pushToGoogleSheet(
       })),
     }),
   });
-  return resp.json();
+  return parseAppsScriptJson(resp, 'Google Sheet publish failed');
 }
 
 async function syncStatusToGoogleSheet(
@@ -1049,7 +1065,22 @@ async function syncStatusToGoogleSheet(
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
     body: JSON.stringify({ action: 'status', key, updates }),
   });
-  return resp.json();
+  return parseAppsScriptJson(resp, 'Google Sheet status sync failed');
+}
+
+async function deleteIdsFromGoogleSheet(
+  vault: VaultData,
+  ids: string[]
+): Promise<{ ok: boolean; deleted?: number; error?: string }> {
+  const url = (vault.config.googleScriptUrl || process.env.GOOGLE_SCRIPT_URL || '').trim();
+  const key = (vault.config.googleAdminKey || process.env.GOOGLE_ADMIN_KEY || '').trim();
+  if (!url || !key) return { ok: false, error: 'Google Sheet not configured.' };
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ action: 'delete_ids', key, ids }),
+  });
+  return parseAppsScriptJson(resp, 'Google Sheet delete failed');
 }
 
 function buildAppsScriptForVault(vault: VaultData): string {
@@ -1222,6 +1253,7 @@ function doPost(e) {
     if (b.action === 'save_templates') { saveTemplates_(b); clearCaches_(); return out_({ ok: true }); }
     if (b.action === 'publish') return out_(publish_(b));
     if (b.action === 'status') return out_(status_(b));
+    if (b.action === 'delete_ids') return out_(deleteIds_(b));
     return out_({ ok: false, error: 'unknown action' });
   } catch (err) {
     return out_({ ok: false, error: String(err) });
@@ -1352,6 +1384,16 @@ function saveTemplates_(b) {
   if (trows.length) ts.getRange(ts.getLastRow() + 1, 1, trows.length, 3).setValues(trows);
 }
 
+function canonicalJson_(obj) {
+  if (!obj || typeof obj !== 'object') return JSON.stringify(obj || {});
+  var keys = Object.keys(obj).sort();
+  var sorted = {};
+  keys.forEach(function (k) {
+    if (obj[k] != null && String(obj[k]).trim() !== '') sorted[k] = String(obj[k]).trim();
+  });
+  return JSON.stringify(sorted);
+}
+
 function publish_(b) {
   var s = sheet_('Certificates', CERT_HEAD);
   var last = s.getLastRow(), cols = Math.max(s.getLastColumn(), 1);
@@ -1366,6 +1408,10 @@ function publish_(b) {
   var idIdx = findHeaderCol_(head, ['Certificate ID', 'Cert ID']);
   var jsonIdx = findHeaderCol_(head, ['Public JSON', 'Data']);
   var stIdx = findHeaderCol_(head, ['Status']);
+  var tplIdx = findHeaderCol_(head, ['Template']);
+  var issIdx = findHeaderCol_(head, ['Issued', 'Issued At', 'Issued Date']);
+  var urlIdx = findHeaderCol_(head, ['Verify URL']);
+  var tokIdx = findHeaderCol_(head, ['Signature Token']);
   var existing = {};
   if (last >= 2) {
     var vals = s.getRange(2, 1, last - 1, head.length).getDisplayValues();
@@ -1373,11 +1419,21 @@ function publish_(b) {
       var k = slugIdx >= 0 ? slug_(r[slugIdx]) : (idIdx >= 0 ? slug_(r[idIdx]) : '');
       if (!k && idIdx >= 0) k = slug_(r[idIdx]);
       if (k) {
+        var rawJson = jsonIdx >= 0 ? String(r[jsonIdx] || '') : '';
+        var canonData = rawJson;
+        if (rawJson) {
+          try { canonData = canonicalJson_(JSON.parse(rawJson)); } catch (eJson) { canonData = rawJson; }
+        }
         existing[k] = {
           row: i + 2,
           cells: r,
-          data: jsonIdx >= 0 ? String(r[jsonIdx] || '') : '',
-          status: stIdx >= 0 ? String(r[stIdx] || '').trim().toLowerCase() : ''
+          data: rawJson,
+          canonData: canonData,
+          status: stIdx >= 0 ? String(r[stIdx] || '').trim().toLowerCase() : '',
+          tpl: tplIdx >= 0 ? String(r[tplIdx] || '').trim() : '',
+          iss: issIdx >= 0 ? String(r[issIdx] || '').trim() : '',
+          url: urlIdx >= 0 ? String(r[urlIdx] || '').trim() : '',
+          tok: tokIdx >= 0 ? String(r[tokIdx] || '').trim() : ''
         };
       }
     });
@@ -1386,8 +1442,8 @@ function publish_(b) {
   recs.forEach(function (r) {
     var k = slug_(r.id), ex = existing[k];
     var pf = r.publicFields || r.row || {};
-    var pubStr = JSON.stringify(pf);
-    if (ex && ex.data && ex.data !== pubStr) dups.push(r.id);
+    var canonPf = canonicalJson_(pf);
+    if (ex && ex.canonData && ex.canonData !== canonPf) dups.push(r.id);
   });
   if (dups.length && !b.overwrite) {
     return { ok: false, duplicates: dups.slice(0, 50), duplicateCount: dups.length };
@@ -1399,12 +1455,24 @@ function publish_(b) {
     if (!k || seen[k]) { skipped++; return; }
     seen[k] = 1;
     var pf = r.publicFields || r.row || {};
+    var canonPf = canonicalJson_(pf);
     var pubStr = JSON.stringify(pf);
-    var tplId = String(r.templateId || r.t || '');
-    var issAt = String(r.issuedAt || r.issued || '');
+    var tplId = String(r.templateId || r.t || '').trim();
+    var issAt = String(r.issuedAt || r.issued || '').trim();
+    var verifyUrl = String(r.verifyUrl || '').trim();
+    var tokVal = String(r.token || '').trim();
     var ex = existing[k];
     var finalStatus = (ex && ex.status === 'revoked') ? 'revoked' : (String(r.status || '').toLowerCase() === 'revoked' ? 'revoked' : 'valid');
-    if (ex && ex.data === pubStr && (!r.token || (head.indexOf('Signature Token') >= 0 && ex.cells[head.indexOf('Signature Token')]))) {
+    if (
+      ex &&
+      !b.overwrite &&
+      ex.canonData === canonPf &&
+      (!tplId || ex.tpl === tplId) &&
+      (!issAt || ex.iss === issAt) &&
+      (!verifyUrl || ex.url === verifyUrl) &&
+      (!tokVal || ex.tok === tokVal) &&
+      ex.status === finalStatus
+    ) {
       same++;
       return;
     }
@@ -1416,8 +1484,8 @@ function publish_(b) {
       if (h === 'Template') return tplId || prev || '';
       if (h === 'Issued' || h === 'Issued At' || h === 'Issued Date') return issAt || prev || '';
       if (h === 'Data' || h === 'Public JSON') return pubStr;
-      if (h === 'Verify URL') return String(r.verifyUrl || prev || '');
-      if (h === 'Signature Token') return String(r.token || prev || '');
+      if (h === 'Verify URL') return verifyUrl || prev || '';
+      if (h === 'Signature Token') return tokVal || prev || '';
       if (h === 'Updated At') return now;
       if (pf[h] != null) return String(pf[h]);
       return prev != null ? String(prev) : '';
@@ -1436,6 +1504,37 @@ function publish_(b) {
   var log = sheet_('AuditLog', ['Timestamp', 'Action', 'Summary']);
   log.appendRow([now, 'PUBLISH', 'Added ' + added + ', Updated ' + updated + ', Unchanged ' + same]);
   return { ok: true, added: added, updated: updated, unchanged: same, skipped: skipped, total: Math.max(0, s.getLastRow() - 1) };
+}
+
+function deleteIds_(b) {
+  var s = ss_().getSheetByName('Certificates');
+  if (!s) return { ok: true, deleted: 0 };
+  var last = s.getLastRow(), cols = s.getLastColumn();
+  if (last < 2 || cols < 1) return { ok: true, deleted: 0 };
+  var targetMap = {};
+  (b.ids || []).forEach(function (id) {
+    var k = slug_(id);
+    if (k) targetMap[k] = 1;
+  });
+  var head = s.getRange(1, 1, 1, cols).getDisplayValues()[0].map(function (h) { return String(h || '').trim(); });
+  var slugIdx = findHeaderCol_(head, ['Slug']);
+  var idIdx = findHeaderCol_(head, ['Certificate ID', 'Cert ID']);
+  var vals = s.getRange(2, 1, last - 1, cols).getDisplayValues();
+  var rowsToDelete = [];
+  for (var i = 0; i < vals.length; i++) {
+    var sk = slugIdx >= 0 ? slug_(vals[i][slugIdx]) : '';
+    var ik = idIdx >= 0 ? slug_(vals[i][idIdx]) : '';
+    if ((sk && targetMap[sk]) || (ik && targetMap[ik])) {
+      rowsToDelete.push(i + 2);
+    }
+  }
+  rowsToDelete.sort(function (a, b2) { return b2 - a; }).forEach(function (rn) {
+    s.deleteRow(rn);
+  });
+  clearCaches_();
+  var log = sheet_('AuditLog', ['Timestamp', 'Action', 'Summary']);
+  log.appendRow([new Date().toISOString(), 'DELETE_BATCH', 'Deleted ' + rowsToDelete.length + ' row(s)']);
+  return { ok: true, deleted: rowsToDelete.length };
 }
 
 function status_(b) {
@@ -1813,9 +1912,32 @@ export function createStudioApp() {
         res.status(403).json({ error: 'You can only remove your own batches.' });
         return;
       }
+      const deleteFromSheet = req.query?.deleteFromSheet === 'true';
+      let sheetDeleted = 0;
+      if (deleteFromSheet) {
+        if (u.role !== 'admin') {
+          res.status(403).json({ error: 'Only Admins can delete records from Google Sheet.' });
+          return;
+        }
+        await saveSnapshot(vault, 'pre-publish');
+        const ids = target.records.map((r) => r.id).filter(Boolean);
+        if (ids.length) {
+          const delRes = await deleteIdsFromGoogleSheet(vault, ids);
+          if (!delRes.ok) {
+            const msg = String(delRes.error || 'Failed to delete rows from Google Sheet.');
+            res.status(502).json({
+              error: msg.includes('unknown action')
+                ? 'Your deployed Google Apps Script does not support batch deletion yet. Copy & re-deploy the latest Apps Script from Admin → Google Sheet & Netlify, or use "Queue Only".'
+                : msg,
+            });
+            return;
+          }
+          sheetDeleted = delRes.deleted ?? 0;
+        }
+      }
       vault.batches = vault.batches.filter((b) => b.id !== id);
       await saveVault(vault);
-      res.json({ ok: true });
+      res.json({ ok: true, sheetDeleted });
     })
   );
 
@@ -1833,7 +1955,9 @@ export function createStudioApp() {
       const suffixLen = Number(req.body?.suffixLen ?? 6);
       const issuedAt = String(req.body?.issuedAt || new Date().toISOString().slice(0, 10));
       const qrMode = req.body?.qrMode === 'embedded' ? 'embedded' : 'short';
-      const autoSync = req.body?.autoSync !== false;
+      // Enforce RBAC: Certificate Managers can NEVER auto-push directly to the live Google Sheet.
+      // Their batches always wait in the Admin review queue until Admin approves and pushes.
+      const autoSync = u.role === 'admin' && req.body?.autoSync !== false;
 
       if (!rows.length || rows.length > 2000) {
         res.status(400).json({ error: 'Provide between 1 and 2000 student rows.' });
@@ -1879,7 +2003,9 @@ export function createStudioApp() {
       };
 
       let sheetMessage: string | undefined;
-      if (autoSync) {
+      if (u.role !== 'admin') {
+        sheetMessage = `Generated ${records.length} signed certificate(s). Sent to the Admin approval queue — your Admin will review and push to Google Sheet.`;
+      } else if (autoSync) {
         const gsConfigured = !!(
           (vault.config.googleScriptUrl || process.env.GOOGLE_SCRIPT_URL || '').trim() &&
           (vault.config.googleAdminKey || process.env.GOOGLE_ADMIN_KEY || '').trim()
@@ -1905,6 +2031,8 @@ export function createStudioApp() {
             sheetMessage = `Generated ${records.length} certificate(s). Could not reach Google Sheet right now; retry sync from Admin.`;
           }
         }
+      } else {
+        sheetMessage = `Generated ${records.length} certificate(s) and saved to Admin queue (not yet pushed to Google Sheet).`;
       }
 
       vault.batches.unshift(batch);
